@@ -10,9 +10,9 @@ import { concat, eq, fromHex, hex } from '../../format/src/bytes.ts';
 import { CborError, decode, isBytes, isMap } from '../../format/src/cbor.ts';
 import { frame, initFolder, readFrames, chainDir, segmentName, slotPath, keyPath } from '../../format/src/folder.ts';
 import { contentStatus, evaluateGroup, type GroupView } from '../../format/src/group.ts';
-import { commitOf, derivePerson, gidOf, makeCard, FormatError, type Person } from '../../format/src/keys.ts';
+import { CardBook, cardOf, commitOf, derivePerson, gidOf, makeCard, FormatError, type Person } from '../../format/src/keys.ts';
 import { checkLocation, chainOf, type Offered, type Remembered } from '../../format/src/remember.ts';
-import { KIND, MEMBERSHIP_KINDS, keyRing, nextClock, openRecord, recordId, sealRecord, type Clock, type KeyRing, type Rec } from '../../format/src/record.ts';
+import { KIND, MEMBERSHIP_KINDS, cardsIn, keyRing, nextClock, parseRecord, recordId, sealRecord, verifyRecord, type Clock, type KeyRing, type Parsed, type Rec } from '../../format/src/record.ts';
 import { ItemChange, SETTINGS_ITEM_ID, SchemaError, positionAtEnd, viewItem, viewSettings, type ItemView, type Otp } from '../../format/src/schema.ts';
 import { cmap, encode, type CborValue, type CMap } from '../../format/src/cbor.ts';
 import { openAttachment, sealAttachment, chunkId } from '../../format/src/slots.ts';
@@ -455,6 +455,10 @@ export class Vault {
   private dirty = false;
   private warnings: string[] = [];
   private recCache = new Map<string, Rec>();
+  /** records opened but not yet verified because their author's card has not been seen (9, draft 6), and the cards seen so far */
+  private parseCache = new Map<string, Parsed>();
+  private cards = new CardBook();
+  private cardsAdded = false;
   /** the records of an import in progress: sealed and stored in the outbox, not yet delivered (see `queueRecord`) */
   private batch: { clock: Clock | null; pending: { rec: Rec; sealed: Uint8Array }[] } | null = null;
   private beatAt = 0;
@@ -470,6 +474,7 @@ export class Vault {
 
   /** Use openVault or createVault. */
   constructor(person: Person, unlocked: Unlocked, state: DeviceState, locations: string[], now: () => number, random: Random, offline: boolean, durable = true) {
+    this.cards.add(cardOf(person));
     this.person = person; this.unlocked = unlocked; this.state = state; this.locations = locations; this.now = now; this.random = random; this.offline = offline; this.durable = durable;
   }
 
@@ -573,9 +578,21 @@ export class Vault {
     const hit = this.recCache.get(id);
     if (hit) return { rec: hit };
     try {
-      const rec = openRecord(sealed, ring);
-      this.recCache.set(id, rec);
-      return { rec };
+      let p = this.parseCache.get(id);
+      if (!p) {
+        p = parseRecord(sealed, ring);
+        for (const c of cardsIn(p)) if (this.cards.add(c)) this.cardsAdded = true;
+      }
+      try {
+        const rec = verifyRecord(p, this.cards);
+        this.parseCache.delete(id);
+        this.recCache.set(id, rec);
+        return { rec };
+      } catch (e) {
+        // waits for its author's card: keep what was opened, so the next pass only verifies
+        if (e instanceof FormatError && e.disposition === 'wait') this.parseCache.set(id, p);
+        throw e;
+      }
     } catch (e) {
       return { err: e instanceof FormatError ? e : new FormatError('unreadable', 'discard', message(e)) };
     }
@@ -616,6 +633,7 @@ export class Vault {
     const outboxIds = new Set<string>();
     const diags: Diag[] = [];
     for (let pass = 0; pass < 16; pass++) {
+      this.cardsAdded = false;
       const ring = keyRing([...keys].flatMap(([gid, byEpoch]) => [...byEpoch].flatMap(([epoch, list]) => list.map((k) => [fromHex(gid), epoch, k] as [Uint8Array, number, Uint8Array]))));
       union.clear(); outboxIds.clear(); diags.length = 0;
       for (const l of readable) {
@@ -634,7 +652,7 @@ export class Vault {
         const prevKey = r.kind === KIND.epoch ? r.payload.get(4) : r.kind === KIND.remove ? r.payload.get(6) : r.kind === KIND.replace ? r.payload.get(7) : undefined;
         if (isBytes(prevKey, 32) && keys.has(hex(r.gid)) && addKey(hex(r.gid), r.epoch - 1, prevKey)) added = true;
       }
-      if (!added) break;
+      if (!added && !this.cardsAdded) break; // a new key, or a card that lets a waiting record be verified
     }
 
     // this device's own chain against its state (3.2)
@@ -983,7 +1001,7 @@ export class Vault {
         author: this.person.pid, device: this.state.deviceId, seq, prev: head ? fromHex(head.id) : null,
         clock: nextClock(this.now(), g.view.accepted.map((r) => [r.wall, r.counter])), kind, payload, mhead: m.chain[m.chain.length - 1]!.id,
       });
-      rec = openRecord(sealed, keyRing([[g.gidBytes, g.epoch, g.writeKey]]));
+      rec = verifyRecord(parseRecord(sealed, keyRing([[g.gidBytes, g.epoch, g.writeKey]])), this.cards);
     } catch (e) {
       if (e instanceof FormatError && (e.code === 'too_large' || e.code === 'body_too_large')) throw new ValueTooLarge('record', limits.maxBody, undefined, 'The change is too large for one record: a record holds at most 1 MiB.');
       throw e;
@@ -1342,7 +1360,7 @@ export class Vault {
       sealed = sealRecord(this.person, g.gidBytes, g.epoch, g.writeKey, {
         author: this.person.pid, device: this.state.deviceId, seq, prev: head ? fromHex(head.id) : null, clock, kind, payload, mhead: m.chain[m.chain.length - 1]!.id,
       });
-      rec = openRecord(sealed, keyRing([[g.gidBytes, g.epoch, g.writeKey]]));
+      rec = verifyRecord(parseRecord(sealed, keyRing([[g.gidBytes, g.epoch, g.writeKey]])), this.cards);
     } catch (e) {
       if (e instanceof FormatError && (e.code === 'too_large' || e.code === 'body_too_large')) throw new ValueTooLarge('record', limits.maxBody, undefined, 'The change is too large for one record: a record holds at most 1 MiB.');
       throw e;
@@ -1609,7 +1627,7 @@ export class Vault {
     const addAt = (id: string, code: string, detail: string) => { const w = where(id); if (w.length === 0) add(code, null, detail); else for (const l of w) add(code, l, detail); };
     for (const l of L.locs) {
       if (l.probe.state === 'unreadable') add('unreadable_location', l.path, l.probe.reason);
-      for (const f of l.frames) if (f.err) add(f.err.disposition === 'wait' ? 'no_key' : f.err.code, l.path, `${f.rel}: ${f.err.message}${f.err.disposition === 'wait' ? ' (a key this device does not hold)' : ''}`);
+      for (const f of l.frames) if (f.err) add(f.err.disposition === 'wait' ? (f.err.code === 'no_card' ? 'waiting_for_membership' : 'no_key') : f.err.code, l.path, `${f.rel}: ${f.err.message}${f.err.disposition === 'wait' ? (f.err.code === 'no_card' ? ' (an author whose keys this device has not seen)' : ' (a key this device does not hold)') : ''}`);
       for (const d of l.diags) add(d.code, d.location, d.detail);
     }
     for (const d of L.diags) add(d.code, d.location, d.detail);

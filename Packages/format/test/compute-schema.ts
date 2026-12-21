@@ -3,7 +3,7 @@ import { fromHex, hex } from '../src/bytes.ts';
 import { cmap, decode, encode, type CborValue, type CMap } from '../src/cbor.ts';
 import { checkpointItems, checkpointWritesOf, fold, type Change, type Entry, type State } from '../src/fold.ts';
 import { sha256 } from '../src/prims.ts';
-import { compareKeys, keyRing, openRecord, type OrderKey, type Rec } from '../src/record.ts';
+import { compareKeys, keyRing, openMany, type OrderKey, type Rec } from '../src/record.ts';
 import { evaluateGroup } from '../src/group.ts';
 import * as S from '../src/schema.ts';
 import { fromNotation, toNotation, type N } from './notation.ts';
@@ -158,9 +158,9 @@ export function computeSchema(type: string, i: J): J {
       for (const g of i.groups as J[]) {
         const entries = (g.keys as J[]).map((k) => [F(k.gid), k.epoch, F(k.key)] as [Uint8Array, number, Uint8Array]);
         const ring = keyRing(entries);
-        const recs: Rec[] = [];
-        const bad: J[] = [];
-        (g.records as string[]).forEach((hx, index) => { try { recs.push(openRecord(F(hx), ring)); } catch (e: any) { bad.push({ index, code: e.code }); } });
+        const opened = openMany((g.records as string[]).map(F), ring);
+        const recs: Rec[] = opened.recs;
+        const bad: J[] = opened.failed.map((f) => ({ index: f.index, code: f.error.code }));
         const gv = evaluateGroup(F(g.gid), recs, g.now_ms);
         views[g.name] = viewJson(S.viewItem(fieldsOf(gv.state, item)), i.show);
         rejected[g.name] = bad;

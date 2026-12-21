@@ -1,6 +1,6 @@
 # @psss/format
 
-A reference implementation and test vectors for the Psss vault format, version 1, written against draft 5 of the spec (`docs/format-spec.md`, section 12 lists what each draft changed; the spec points here for which draft this package follows) and draft 3 of the item schema (`docs/format-schema.md`).
+A reference implementation and test vectors for the Psss vault format, version 1, written against draft 6 of the spec (`docs/format-spec.md`, section 12 lists what each draft changed; the spec points here for which draft this package follows) and draft 3 of the item schema (`docs/format-schema.md`).
 It is written from those two documents alone; where that document is silent, ambiguous or wrong, the code takes the most literal reading and says so in a comment that starts with a section number.
 The list of such places is in the findings report that came with this package, and each one that changes behaviour is marked "finding" in the code, the vector descriptions or both.
 
@@ -58,12 +58,13 @@ Tampered vectors (bit flips and so on) are asserted at generation time to differ
 | `bad_body` | discard | 4.3: the body is not valid deterministic CBOR. |
 | `bad_body_schema` | discard | 4.3: valid CBOR with wrong keys or types for a body. |
 | `bad_payload` | discard | 5: the payload does not fit the record kind. |
-| `bad_author` | discard | 3.2, 4.4: the author is not a valid card, or the card is not the one the record names. |
-| `bad_salt` | discard | 4.1, 9: the salt in the header is not `HKDF(K_epoch, SHA-256(body without key 9), "psss/v1/salt")`. |
-| `bad_signature` | discard | 4.4: the Ed25519 signature does not verify, or the section 1.2 checks fail (S >= L, small-order key, non-canonical or off-curve points). |
+| `bad_author` | discard | 3.2, 4.4: the author's card has a public key that section 1.2 refuses. |
+| `bad_salt` | discard | 4.1, 9: the salt in the header is not `HKDF(K_epoch, SHA-256(body including both signatures), "psss/v1/salt")`. |
+| `bad_signature` | discard | 4.4: the Ed25519 or the ML-DSA-65 signature does not verify (both are required), or the section 1.2 checks fail (S >= L, small-order key, non-canonical or off-curve points). |
 | `bad_public_key` | reject | 1.2: a public key that is not 32 bytes (or fails the section 1.2 checks). |
 | `bad_signature_encoding` | reject | 1.2: a signature that is not 64 bytes. |
-| `bad_card_signature` | reject | 3.2: the card self-signature does not verify. |
+| `bad_card_key` | reject | 3.2: a card whose Ed25519 key is off the curve or of small order (1.2). |
+| `no_card` | wait | 9: no card is held yet for the author's pid, so the signatures cannot be checked; the record takes part in no chain until one arrives. |
 | `bad_card` | - | 3.2: a card with wrong shape (CBOR level). |
 | `bad_person_secret` | reject | 3.1: a person secret of the wrong length. |
 | `no_key` | wait | 4.1, 9: the group key for the record epoch is not held yet. |
@@ -118,7 +119,7 @@ A boundary no vector notices is one an implementation can get wrong unnoticed.
 | Boundary | Spec | Limit | Mutation: vectors that must fail |
 |---|---|---|---|
 | Padding: 256-byte steps up to | 4.2 | `paddingThreshold` | +256: `padding/length-4097`, `padding/record-4097` <br> -512: `padding/length-3840`, `padding/record-3840` |
-| Padding: step of 256 | 4.2 | `paddingStep` | +1: `padding/length-1`, `padding/record-255` <br> -1: `padding/length-1`, `padding/record-256` |
+| Padding: step of 256 | 4.2 | `paddingStep` | +1: `padding/length-1`, `padding/record-3841` <br> -1: `padding/length-1`, `padding/record-3840` |
 | Padding: step of 4096 beyond that | 4.2 | `paddingBigStep` | +1: `padding/length-8192`, `padding/record-8192` <br> -1: `padding/length-8192`, `padding/record-8193` |
 | Largest body, 1,048,576 bytes | 4.2 | `maxBody` | +1: `record/body-one-over`, `record/open/body-over-1mib` <br> -1: `record/largest-body` |
 | Largest sealed record, 1,052,760 bytes (also the frame limit of 8.1) | 4.1, 8.1 | `maxSealed` | +1: `record/sealed-longer-than-largest`, `folder/frame-length-one-over-largest` <br> -1: `record/largest-body`, `record/sealed-exactly-largest-bad-body`, `folder/frame-length-exactly-largest-incomplete` |
@@ -166,7 +167,7 @@ A boundary no vector notices is one an implementation can get wrong unnoticed.
 | `checkKitCheckBytes` | 7.2 | `false`: kit check bytes not tested | `kit/parse-check-bytes-wrong-one-data-character`, `kit/parse-check-bytes-wrong-one-check-character` |
 | `checkKitTrailingBits` | 7.2 | `false`: the last four bits of the kit text not tested | `kit/parse-trailing-bit-1-set`, `kit/parse-trailing-bit-2-set`, `kit/parse-trailing-bit-4-set`, `kit/parse-trailing-bit-8-set`, `kit/parse-trailing-bits-all-set` |
 | `checkHeaderEpoch` | 6.4 | `false`: the header of a record of kind 3, 4 or 5 not required to name the epoch it starts | `group/epoch-sealed-under-old-key-with-old-epoch-is-refused`, `group/remove-sealed-under-old-key-with-old-epoch-is-refused`, `group/replace-sealed-under-old-key-with-old-epoch-is-refused` |
-| `saltBeforeSignature` | 4.1, 9 | `false`: the salt checked after the author and the signature | `record/open/order-salt-before-signature`, `record/open/order-salt-before-author`, `record/open/moved-header-new-salt` |
+| `saltBeforeSignature` | 4.1, 9 | `false`: the salt checked after the author and the signature | `record/open/order-salt-before-signature`, `record/open/order-salt-before-card` |
 | `cutEndsBeforeNewEpoch` | 6.4 | `false`: the cut of a remove or replace record reaches the epoch it starts too | `group/removed-person-added-again-writes-at-once` |
 | `setSameAuthor` | 5.3 | `false`: parts of a set not required to have one author | `group/checkpoint-set-parts-by-different-authors` |
 | `setSameDevice` | 5.3 | `false`: parts of a set not required to have one device | `group/checkpoint-set-parts-on-different-devices` |
@@ -249,6 +250,8 @@ These are the CBOR encodings, padding lengths, clock order, many rejection codes
 Every fold, checkpoint and group vector states its outcome by hand (the status of each record, or the final field values, with the library asserted to agree), except the three vectors of unsupported or refused genesis records (`group/genesis-min-reader-2`, `group/genesis-min-reader-largest`, `group/genesis-min-reader-0-is-refused`), which assert by hand only that the group is unsupported or has no chain, because the specification does not say what an unsupported group shows beyond that it is neither read nor written.
 
 ## Minted data
+
+ML-DSA-65 signing (draft 6) is hedged, so signatures are not reproducible either. `scripts/minted-pq-signatures.json` holds every signature the vectors use, keyed by `sha256(seed || message || tag)`; the generator replays them, and `node scripts/make-vectors.ts --mint-sigs` makes and stores new ones (only the keys in use are kept). The vectors `record/seal-item`, `record/same-body-sealed-twice` and the large-record vectors pin `sig_pq` in their input. ML-DSA needs Node 24 (OpenSSL 3.5).
 
 Node cannot supply the randomness of an ML-KEM encapsulation, so wraps and device slots use a fixed ML-KEM ciphertext from `scripts/minted.json` and a fixed X25519 ephemeral key.
 `node scripts/make-vectors.ts --mint` replaces the two ML-KEM ciphertexts (the vectors then change).

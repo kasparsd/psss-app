@@ -6,10 +6,10 @@ import { checkpointItems, checkpointPayload, checkpointWritesOf, fold, purgeDue,
 import { evaluateGroup, resolveMembership } from '../src/group.ts';
 import { checkLocation, type Offered, type Remembered } from '../src/remember.ts';
 import * as hpke from '../src/hpke.ts';
-import { commitOf, derivePerson, FormatError, gidOf, makeCard, verifyCardBytes } from '../src/keys.ts';
-import { compareKeys, deriveSalt, header, heldBack, keyRing, nextClock, openRecord, paddedLength, recordKey, recordId, signedBytes, bodyMap,
-         padPlaintext, sealPlaintext, sealRecord, type OrderKey, type Rec } from '../src/record.ts';
-import { ed25519Check, ed25519Sign, sha256 } from '../src/prims.ts';
+import { CardBook, cardOf, commitOf, derivePerson, FormatError, gidOf, makeCard, pidOf, verifyCardBytes } from '../src/keys.ts';
+import { compareKeys, deriveSalt, header, heldBack, keyRing, nextClock, openMany, parseRecord, paddedLength, recordKey, recordId, signedBytes, bodyMap,
+         padPlaintext, sealPlaintext, sealRecord, verifyRecord, type OrderKey, type Rec } from '../src/record.ts';
+import { ed25519Check, ed25519Sign, mldsa65Check, mldsa65PublicFromSeed, mldsa65Sign, sha256 } from '../src/prims.ts';
 import * as slots from '../src/slots.ts';
 import * as xw from '../src/xwing.ts';
 import { TMP_PREFIX, chainDir, frame, gatherSegments, initFolder, listFiles, putSlot, putWrap, readFrames, readGroupLog, segmentName, writeSegment } from '../src/folder.ts';
@@ -41,18 +41,17 @@ const changeOf = (c: J): Change => ({ key5: [c.clock[0], c.clock[1], F(c.author)
 const sortObj = (o: J) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a < b ? -1 : 1));
 const byId = (a: { id: string }, b: { id: string }) => a.id < b.id ? -1 : 1;
 
-function groupInputs(sealed: Uint8Array[], keys: J[]) {
-  const ring = ringOf(keys);
-  const recs: Rec[] = [];
-  const rejected: J[] = [];
-  sealed.forEach((s, index) => {
-    try { recs.push(openRecord(s, ring)); } catch (e) { const f = e as FormatError; rejected.push({ index, code: f.code, disposition: f.disposition }); }
-  });
+/** The cards a vector hands the reader besides those the records carry (a card is taken from any record that opens: 9, draft 6). */
+const cardsOf = (hexes?: string[]): CardBook => { const b = new CardBook(); for (const c of hexes ?? []) b.add(verifyCardBytes(F(c))); return b; };
+
+function groupInputs(sealed: Uint8Array[], keys: J[], cards?: string[]) {
+  const { recs, failed } = openMany(sealed, ringOf(keys), cardsOf(cards));
+  const rejected: J[] = failed.map((f) => ({ index: f.index, code: f.error.code, disposition: f.error.disposition }));
   return { recs, rejected };
 }
 
-export function groupJson(gid: Uint8Array, sealed: Uint8Array[], keys: J[], nowMs?: number): J {
-  const { recs, rejected } = groupInputs(sealed, keys);
+export function groupJson(gid: Uint8Array, sealed: Uint8Array[], keys: J[], nowMs?: number, cards?: string[]): J {
+  const { recs, rejected } = groupInputs(sealed, keys, cards);
   const v = evaluateGroup(gid, recs, nowMs);
   const m = v.membership;
   return {
@@ -84,8 +83,8 @@ export function groupJson(gid: Uint8Array, sealed: Uint8Array[], keys: J[], nowM
 }
 
 /** Membership alone, without the chain rules of 4.4: the records are handed straight to the 6.5 resolver. */
-function resolveJson(gid: Uint8Array, sealed: Uint8Array[], keys: J[]): J {
-  const { recs, rejected } = groupInputs(sealed, keys);
+function resolveJson(gid: Uint8Array, sealed: Uint8Array[], keys: J[], cards?: string[]): J {
+  const { recs, rejected } = groupInputs(sealed, keys, cards);
   const m = resolveMembership(gid, recs);
   return {
     rejected, chain: m.chain.map((r) => H(r.id)), ignored: sortObj(Object.fromEntries(m.ignored)), epoch: m.epoch,
@@ -102,8 +101,8 @@ function foldChanges(changes: J[], order?: number[]): J {
 /** The pattern recipes use for large data: byte i is (7 i + 3) mod 256. */
 export const rampBytes = (len: number): Uint8Array => Uint8Array.from({ length: len }, (_, i) => (i * 7 + 3) & 255);
 
-const openResult = (sealed: Uint8Array, ring: ReturnType<typeof keyRing>): J => {
-  try { openRecord(sealed, ring); return { ok: true }; } catch (e) { return err(e); }
+const openResult = (sealed: Uint8Array, ring: ReturnType<typeof keyRing>, cards: CardBook = new CardBook()): J => {
+  try { const { recs, failed } = openMany([sealed], ring, cards); if (failed.length) throw failed[0]!.error; void recs; return { ok: true }; } catch (e) { return err(e); }
 };
 
 /** Everything `checkpoint.run` returns for one checkpoint record: payload bytes. `history` is how many earlier writes per field it
@@ -128,12 +127,15 @@ export function compute(type: string, i: J): J {
     case 'person.derive': {
       const p = derivePerson(F(i.ps));
       const card = makeCard(p);
-      return { sign_seed: H(p.signSeed), kem_seed: H(p.kemSeed), pid: H(p.pid), kem_pk: H(p.kemPk),
-               card_sig: H(card.get(3) as Uint8Array), card: H(encode(card)) };
+      return { sign_seed: H(p.signSeed), pq_seed: H(p.pqSeed), kem_seed: H(p.kemSeed), ed_pk: H(p.edPk), pq_pk: H(p.pqPk), kem_pk: H(p.kemPk),
+               pid: H(p.pid), card: H(encode(card)) };
     }
+    case 'pid': return { pid: H(pidOf(F(i.ed_pk), F(i.pq_pk), F(i.kem_pk))) };
     case 'card.verify':
       try { const c = verifyCardBytes(F(i.card)); return { ok: true, pid: H(c.pid) }; } catch (e) { return err(e); }
     case 'signature.verify': return { result: ed25519Check(F(i.pk), F(i.msg), F(i.sig)) ?? 'ok' };
+    case 'mldsa.keygen': return { pk: H(mldsa65PublicFromSeed(F(i.seed))) };
+    case 'mldsa.verify': return { result: mldsa65Check(F(i.pk), F(i.msg), F(i.sig)) ?? 'ok' };
     case 'gid': return { gid: H(gidOf(F(i.creator_pid), F(i.genesis_nonce), F(i.k0), i.min_reader)) };
     case 'commit': return { commit: H(commitOf(F(i.gid), i.epoch, F(i.key))) };
     case 'xwing.keygen': return { pk: H(xw.publicKey(F(i.seed))) };
@@ -152,21 +154,25 @@ export function compute(type: string, i: J): J {
                   ...(i.extensions ? { extensions: (i.extensions as [string, string][]).map(([k, v]) => [BigInt(k) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(k) : BigInt(k), decode(F(v))] as [number | bigint, CborValue]) } : {}) };
       const gid = F(i.gid), key = F(i.key);
       const body = bodyMap(f);
+      const msgEd = signedBytes('ed25519', gid, i.epoch, body), msgPq = signedBytes('mldsa65', gid, i.epoch, body);
+      // sig_ed and sig_pq are given when a vector pins a signature (ML-DSA signs with fresh randomness, so a vector stores the one it was made with)
+      const sigEd = i.sig_ed ? F(i.sig_ed) : ed25519Sign(signer.signSeed, msgEd);
+      const sigPq = i.sig_pq ? F(i.sig_pq) : mldsa65Sign(signer.pqSeed, msgPq);
+      const sealed = sealRecord(signer, gid, i.epoch, key, f, { sigOverride: { ed: sigEd, pq: sigPq }, ...(i.salt ? { salt: F(i.salt) } : {}) });
+      body.set(9, [sigEd, sigPq]);
       const salt = i.salt ? F(i.salt) : deriveSalt(key, body);
       const hdr = header(gid, i.epoch, salt);
-      const msg = signedBytes(hdr, body);
-      const sig = i.sig_override ? F(i.sig_override) : ed25519Sign(signer.signSeed, msg);
-      const sealed = sealRecord(signer, gid, i.epoch, key, f, { ...(i.sig_override ? { sigOverride: sig } : {}), ...(i.salt ? { salt } : {}) });
-      body.set(9, sig);
       const plain = padPlaintext(encode(body));
-      return { salt: H(salt), header: H(hdr), body_without_sig: H(encode(bodyMap(f))), signed_message: H(msg), sig: H(sig),
+      const cards = cardsOf(i.cards); cards.add(cardOf(signer));
+      return { salt: H(salt), header: H(hdr), body_without_sigs: H(encode(bodyMap(f))), signed_message_ed25519: H(msgEd), signed_message_mldsa65: H(msgPq),
+               sig_ed: H(sigEd), sig_pq: H(sigPq),
                plaintext_len_before_padding: 4 + encode(body).length, padded_len: plain.length,
                sealed: H(sealed), sealed_len: sealed.length, record_id: H(recordId(sealed)),
-               opens: openResult(sealed, keyRing([[gid, i.epoch, key]])) };
+               opens: openResult(sealed, keyRing([[gid, i.epoch, key]]), cards) };
     }
     case 'record.seal_twice': {
       const a = compute('record.seal', i), b = compute('record.seal', i);
-      return { salt: a.salt, sealed: a.sealed, record_id: a.record_id, same: a.sealed === b.sealed && a.record_id === b.record_id };
+      return { salt: a.salt, sig_pq: a.sig_pq, sealed: a.sealed, record_id: a.record_id, same: a.sealed === b.sealed && a.record_id === b.record_id };
     }
     case 'record.seal_large': {
       // A record whose payload is one field of `bytes_len` bytes (the ramp pattern): the JSON stays small.
@@ -174,11 +180,15 @@ export function compute(type: string, i: J): J {
       const payload = cmap([[1, F(i.item)], [2, new Map([['f', rampBytes(i.bytes_len)]]) as CborValue], [3, []]]);
       const f = { author: F(i.author), device: F(i.device), seq: i.seq, prev: null, clock: i.clock as [number, number], kind: 16, payload, mhead: F(i.mhead) };
       const gid = F(i.gid), key = F(i.key);
-      const sealed = sealRecord(signer, gid, i.epoch, key, f);
+      const body0 = bodyMap(f);
+      const sigEd = ed25519Sign(signer.signSeed, signedBytes('ed25519', gid, i.epoch, body0));
+      const sigPq = i.sig_pq ? F(i.sig_pq) : mldsa65Sign(signer.pqSeed, signedBytes('mldsa65', gid, i.epoch, body0));
+      const sealed = sealRecord(signer, gid, i.epoch, key, f, { sigOverride: { ed: sigEd, pq: sigPq } });
       const body = bodyMap(f);
-      body.set(9, new Uint8Array(64));
-      return { body_len: encode(body).length, sealed_len: sealed.length, sealed_sha256: H(sha256(sealed)), record_id: H(recordId(sealed)),
-               opens: openResult(sealed, keyRing([[gid, i.epoch, key]])) };
+      body.set(9, [sigEd, sigPq]);
+      const cards = new CardBook(); cards.add(cardOf(signer));
+      return { sig_pq: H(sigPq), body_len: encode(body).length, sealed_len: sealed.length, sealed_sha256: H(sha256(sealed)), record_id: H(recordId(sealed)),
+               opens: openResult(sealed, keyRing([[gid, i.epoch, key]]), cards) };
     }
     case 'record.craft': {
       // A plaintext of `plaintext_len` bytes: u32(declared_body_len) then zeros (or, when `body` is given, that body then zeros).
@@ -191,7 +201,9 @@ export function compute(type: string, i: J): J {
     }
     case 'record.open': {
       try {
-        const r = openRecord(F(i.sealed), ringOf(i.keys));
+        const { recs, failed } = openMany([F(i.sealed)], ringOf(i.keys), cardsOf(i.cards));
+        if (failed.length) throw failed[0]!.error;
+        const r = recs[0]!;
         return { ok: { epoch: r.epoch, author: H(r.author), device: H(r.device), seq: r.seq, prev: r.prev ? H(r.prev) : null,
                        clock: [r.wall, r.counter], kind: r.kind, mhead: r.mhead ? H(r.mhead) : null, record_id: H(r.id), payload: H(encode(r.payload)),
                        extension_keys: extKeys(r.body), payload_extension_keys: extKeys(r.payload) } };
@@ -204,7 +216,7 @@ export function compute(type: string, i: J): J {
     case 'clock.next': return { clock: nextClock(i.now_ms, i.seen as [number, number][]) };
     case 'clock.held_back': return { held_back: heldBack(i.wall_ms, i.now_ms) };
     case 'clock.purge_due': return { due: purgeDue(i.accepted_ms, i.now_ms) };
-    case 'record.salt': return { salt: H(deriveSalt(F(i.key), decode(F(i.body_without_9)) as CMap)) };
+    case 'record.salt': return { salt: H(deriveSalt(F(i.key), decode(F(i.body)) as CMap)) };
     case 'fold.run': {
       const out: J = { state: foldChanges(i.changes) };
       if (i.orders) out.states_by_order = (i.orders as number[][]).map((o) => foldChanges(i.changes, o));
@@ -220,8 +232,8 @@ export function compute(type: string, i: J): J {
         states: (i.runs as J[]).map((r) => summarize(fold((r.changes as number[]).map((n) => changes[n]!), (r.checkpoints as number[]).map((n) => parsed[n]!)))),
       };
     }
-    case 'group.evaluate': return groupJson(F(i.gid), (i.records as string[]).map(F), i.keys, i.now_ms);
-    case 'group.resolve_membership': return resolveJson(F(i.gid), (i.records as string[]).map(F), i.keys);
+    case 'group.evaluate': return groupJson(F(i.gid), (i.records as string[]).map(F), i.keys, i.now_ms, i.cards);
+    case 'group.resolve_membership': return resolveJson(F(i.gid), (i.records as string[]).map(F), i.keys, i.cards);
     case 'remember.check': {
       const mine: Remembered = new Map((i.remembered as J[]).map((r) => [r.chain, { seq: r.seq, id: F(r.record_id) }]));
       const offered: Offered = new Map((i.offered as J[]).map((o) => [o.chain, (o.records as J[]).map((r) => ({ seq: r.seq, id: F(r.record_id) }))]));
@@ -259,7 +271,7 @@ export function compute(type: string, i: J): J {
     case 'attachment.run': return attachmentRun(i);
     case 'folder.segment': {
       const ring = i.keys ? ringOf(i.keys) : null;
-      const seqOf = ring ? (s: Uint8Array) => { try { return openRecord(s, ring).seq; } catch { return null; } } : undefined;
+      const seqOf = ring ? (s: Uint8Array) => { try { return parseRecord(s, ring).fields.seq; } catch { return null; } } : undefined;
       const r = readFrames(F(i.hex), seqOf);
       return { frames: r.frames.map(H), incomplete_tail_bytes: r.incompleteTail, stopped: r.stopped };
     }
@@ -307,7 +319,7 @@ function folderTree(i: J): J {
     initFolder(root);
     const gid = F(i.gid);
     const ring = i.keys ? ringOf(i.keys) : null;
-    const seqOf = (sealed: Uint8Array) => { if (!ring) return null; try { return openRecord(sealed, ring).seq; } catch { return null; } };
+    const seqOf = (sealed: Uint8Array) => { if (!ring) return null; try { return parseRecord(sealed, ring).fields.seq; } catch { return null; } };
     for (const s of (i.slots ?? []) as J[]) putSlot(root, F(s.pid), F(s.slot_id), F(s.slot));
     for (const w of (i.wraps ?? []) as J[]) putWrap(root, gid, w.epoch, F(w.pid), F(w.name), F(w.wrap));
     for (const w of i.writes as J[]) {
@@ -319,7 +331,7 @@ function folderTree(i: J): J {
         writeFileSync(join(dir, `${TMP_PREFIX}${w.tmp}-${segmentName(first, first + recs.length - 1, !!w.membership)}`), concat(...recs.map(frame)));
       } else writeSegment(root, gid, F(w.author), F(w.device), first, recs, !!w.membership);
     }
-    for (const g of (i.gather ?? []) as J[]) gatherSegments(root, gid, F(g.author), F(g.device), (x) => openRecord(x, ring!).seq);
+    for (const g of (i.gather ?? []) as J[]) gatherSegments(root, gid, F(g.author), F(g.device), (x) => parseRecord(x, ring!).fields.seq);
     const files: J = {};
     for (const p of listFiles(root)) files[p] = readFileSync(join(root, p)).length > 4096 ? { bytes: readFileSync(join(root, p)).length, sha256: H(sha256(new Uint8Array(readFileSync(join(root, p))))) } : H(new Uint8Array(readFileSync(join(root, p))));
     const read = readGroupLog(root, gid, ring ? seqOf : undefined).map((x) => ({ path: x.path, record_id: H(recordId(x.sealed)) }));

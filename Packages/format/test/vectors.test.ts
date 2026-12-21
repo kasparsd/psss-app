@@ -49,9 +49,9 @@ const allVectors = () => onDisk.flatMap((n) => JSON.parse(readFileSync(join(VECT
 test('the vectors cover the required topics', () => {
   const all = allVectors().map((v) => v.name as string);
   for (const p of ['cbor/reject/', 'cbor/accept/depth-16', 'cbor/reject/depth-17', 'cbor/accept/text-not-nfc', 'person/derive', 'card/verify', 'signature/s-plus-l', 'signature/pk-small-order-1',
-    'gid/', 'commit/', 'record/key', 'record/seal-item', 'padding/record-255', 'padding/record-256', 'padding/record-257', 'padding/record-512', 'padding/record-513', 'padding/record-2048',
-    'padding/record-2049', 'padding/record-3000', 'padding/record-4094', 'padding/record-4096', 'padding/record-4097', 'record/open/bad-signature', 'record/open/moved-header',
-    'record/open/author-small-order', 'record/open/bad-signature-s-not-reduced', 'record/largest-body', 'record/body-one-over', 'clock/order', 'fold/different-fields', 'fold/same-field',
+    'gid/', 'commit/', 'record/key', 'record/seal-item', 'padding/record-3840', 'padding/record-3841', 'padding/record-5000',
+    'padding/record-4094', 'padding/record-4096', 'padding/record-4097', 'record/open/bad-signature', 'record/open/moved-header',
+    'record/open/author-has-no-card', 'record/open/bad-signature-s-not-reduced', 'record/largest-body', 'record/body-one-over', 'clock/order', 'fold/different-fields', 'fold/same-field',
     'fold/clear-after-set', 'fold/edit-after-delete', 'fold/delete-after-edit', 'fold/three-orders-one-state', 'fold/duplicate-record', 'checkpoint/fold-on-top', 'checkpoint/null-versus-cleared',
     'checkpoint/overlapping-both-orders', 'checkpoint/purged', 'group/fork-three-candidates', 'group/fork-1-author-removed-by-another-candidate', 'group/fork-2-least-author',
     'group/fork-1-mutual-removal-keeps-all', 'group/fork-2-same-author-device-decides', 'group/fork-2-same-author-and-device-seq-decides', 'group/fork-2-same-author-device-seq-is-a-chain-fork', 'group/remove-with-cut-unlisted-device', 'group/purge-request-hides-at-once', 'group/purge-request-answered-by-a-managers-checkpoint', 'group/purge-request-by-a-reader-is-ignored', 'folder/overlapping-segments', 'folder/gather-small-segments', 'folder/leftover-tmp-file-is-ignored', 'folder/segment-frame-without-key-between-readable-frames', 'folder/layout-one-new-file-per-write',

@@ -23,8 +23,8 @@ export const BOUNDARIES: Boundary[] = [
     { limit: 'paddingThreshold', delta: 256, flips: ['padding/length-4097', 'padding/record-4097'] },
     { limit: 'paddingThreshold', delta: -512, flips: ['padding/length-3840', 'padding/record-3840'] }] },
   { name: 'Padding: step of 256', spec: '4.2', limit: 'paddingStep', mutations: [
-    { limit: 'paddingStep', delta: 1, flips: ['padding/length-1', 'padding/record-255'] },
-    { limit: 'paddingStep', delta: -1, flips: ['padding/length-1', 'padding/record-256'] }] },
+    { limit: 'paddingStep', delta: 1, flips: ['padding/length-1', 'padding/record-3841'] },
+    { limit: 'paddingStep', delta: -1, flips: ['padding/length-1', 'padding/record-3840'] }] },
   { name: 'Padding: step of 4096 beyond that', spec: '4.2', limit: 'paddingBigStep', mutations: [
     { limit: 'paddingBigStep', delta: 1, flips: ['padding/length-8192', 'padding/record-8192'] },
     { limit: 'paddingBigStep', delta: -1, flips: ['padding/length-8192', 'padding/record-8193'] }] },
@@ -161,7 +161,7 @@ export const RULE_MUTATIONS: RuleMutation[] = [
   { rule: 'checkKitCheckBytes', value: false, spec: '7.2', what: 'kit check bytes not tested', flips: ['kit/parse-check-bytes-wrong-one-data-character', 'kit/parse-check-bytes-wrong-one-check-character'] },
   { rule: 'checkKitTrailingBits', value: false, spec: '7.2', what: 'the last four bits of the kit text not tested', flips: ['kit/parse-trailing-bit-1-set', 'kit/parse-trailing-bit-2-set', 'kit/parse-trailing-bit-4-set', 'kit/parse-trailing-bit-8-set', 'kit/parse-trailing-bits-all-set'] },
   { rule: 'checkHeaderEpoch', value: false, spec: '6.4', what: 'the header of a record of kind 3, 4 or 5 not required to name the epoch it starts', flips: ['group/epoch-sealed-under-old-key-with-old-epoch-is-refused', 'group/remove-sealed-under-old-key-with-old-epoch-is-refused', 'group/replace-sealed-under-old-key-with-old-epoch-is-refused'] },
-  { rule: 'saltBeforeSignature', value: false, spec: '4.1, 9', what: 'the salt checked after the author and the signature', flips: ['record/open/order-salt-before-signature', 'record/open/order-salt-before-author', 'record/open/moved-header-new-salt'] },
+  { rule: 'saltBeforeSignature', value: false, spec: '4.1, 9', what: 'the salt checked after the author and the signature', flips: ['record/open/order-salt-before-signature', 'record/open/order-salt-before-card'] },
   { rule: 'cutEndsBeforeNewEpoch', value: false, spec: '6.4', what: 'the cut of a remove or replace record reaches the epoch it starts too', flips: ['group/removed-person-added-again-writes-at-once'] },
   { rule: 'setSameAuthor', value: false, spec: '5.3', what: 'parts of a set not required to have one author', flips: ['group/checkpoint-set-parts-by-different-authors'] },
   { rule: 'setSameDevice', value: false, spec: '5.3', what: 'parts of a set not required to have one device', flips: ['group/checkpoint-set-parts-on-different-devices'] },

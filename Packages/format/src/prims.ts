@@ -78,6 +78,33 @@ export function x25519(sk: Uint8Array, pub: Uint8Array): Uint8Array {
   }));
 }
 
+// ---- ML-DSA-65 (FIPS 204) from a 32-byte seed: the PKCS#8 seed-only form, then SPKI for the public key (section 1.3).
+// The signature is hedged (random) and the context string is empty: node:crypto offers no deterministic mode. The reader's checks
+// are those of FIPS 204 Verify, which OpenSSL makes in full, including the length of the signature and the canonical encoding of the hint.
+export const MLDSA65_PK_LEN = 1952;
+export const MLDSA65_SIG_LEN = 3309;
+const MLDSA_PRIV = hexb('3034020100300b060960864801650304031204228020');
+const MLDSA_PUB = hexb('308207b2300b0609608648016503040312038207a100');
+const mldsaPriv = (seed: Uint8Array) => {
+  if (seed.length !== 32) throw new Error('ML-DSA seed is 32 bytes');
+  return c.createPrivateKey({ key: Buffer.concat([MLDSA_PRIV, seed]), format: 'der', type: 'pkcs8' });
+};
+export const mldsa65PublicFromSeed = (seed: Uint8Array): Uint8Array =>
+  b(c.createPublicKey(mldsaPriv(seed)).export({ format: 'der', type: 'spki' }).subarray(MLDSA_PUB.length));
+/** Tests and the vector generator can replace the signer (ML-DSA signatures are random, so a vector replays one that was minted). */
+export const pqHooks: { sign: ((seed: Uint8Array, msg: Uint8Array) => Uint8Array) | null; tag: string } = { sign: null, tag: '' };
+export const mldsa65SignFresh = (seed: Uint8Array, msg: Uint8Array): Uint8Array => b(c.sign(null, msg, mldsaPriv(seed)));
+export const mldsa65Sign = (seed: Uint8Array, msg: Uint8Array): Uint8Array => (pqHooks.sign ? pqHooks.sign(seed, msg) : mldsa65SignFresh(seed, msg));
+/** null when the signature verifies, otherwise why not. A public key that is not 1,952 bytes or a signature that is not 3,309 never verifies. */
+export function mldsa65Check(pub: Uint8Array, msg: Uint8Array, sig: Uint8Array): 'bad_public_key' | 'bad_signature_encoding' | 'bad_signature' | null {
+  if (pub.length !== MLDSA65_PK_LEN) return 'bad_public_key';
+  if (sig.length !== MLDSA65_SIG_LEN) return 'bad_signature_encoding';
+  try {
+    const k = c.createPublicKey({ key: Buffer.concat([MLDSA_PUB, pub]), format: 'der', type: 'spki' });
+    return c.verify(null, msg, k, sig) ? null : 'bad_signature';
+  } catch { return 'bad_signature'; }
+}
+
 // ---- ML-KEM-768 from a 64-byte seed (d || z): PKCS#8 seed-only form, then SPKI for the public key.
 const MLKEM_PRIV = hexb('3054020100300b060960864801650304040204428040');
 const MLKEM_PUB = hexb('308204b2300b0609608648016503040402038204a100');

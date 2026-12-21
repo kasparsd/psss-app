@@ -1,8 +1,8 @@
 // Deterministic scenario builder shared by the vector generator and the tests. Not part of the library.
 import { cmp, concat, eq, hex, utf8 } from '../src/bytes.ts';
 import { cmap, encode, type CborValue, type CMap } from '../src/cbor.ts';
-import { commitOf, derivePerson, gidOf, makeCard, type Person } from '../src/keys.ts';
-import { KIND, isContentKind, keyRing, openRecord, sealRecord, type Clock, type KeyRing, type Rec } from '../src/record.ts';
+import { CardBook, cardOf, commitOf, derivePerson, gidOf, makeCard, type Person } from '../src/keys.ts';
+import { KIND, isContentKind, keyRing, parseRecord, sealRecord, verifyRecord, type Clock, type KeyRing, type Rec } from '../src/record.ts';
 import { sha256 } from '../src/prims.ts';
 import { checkpointPayload } from '../src/fold.ts';
 import type { OrderKey } from '../src/record.ts';
@@ -53,13 +53,18 @@ export class Scenario {
     return k;
   }
   ring(): KeyRing { return keyRing([...this.keys, ...this.alt].map(([e, k]) => [this.gid, e, k])); }
+  /** every person this scenario has made (and every signer it was given), in the order they were first used */
+  signers = new Map<string, Person>();
+  cards(): CardBook { const b = new CardBook(); for (const p of [...this.persons.values(), ...this.signers.values()]) b.add(cardOf(p)); return b; }
+  /** the same cards as hex of their encoding, for a vector's `cards` input */
+  cardList(): string[] { return [...this.persons.values(), ...this.signers.values()].map((p) => hex(encode(makeCard(p)))); }
   keyList() { return [...this.keys, ...this.alt].map(([e, k]) => ({ gid: hex(this.gid), epoch: e, key: hex(k) })); }
   /** pids in the order the fork rule compares them */
   pidOrder(...names: string[]): string[] { return [...names].sort((a, b) => cmp(this.person(a).pid, this.person(b).pid)); }
 
   seal(who: string, dev: string, kind: number, payload: CborValue, o: SealOpts = {}): Rec {
     const b = this.build(who, dev, kind, payload, o);
-    const rec = openRecord(b.sealed, this.ring());
+    const rec = verifyRecord(parseRecord(b.sealed, this.ring()), this.cards());
     this.last.set(b.ck, { seq: b.seq, id: rec.id });
     return rec;
   }
@@ -68,6 +73,7 @@ export class Scenario {
 
   private build(who: string, dev: string, kind: number, payload: CborValue, o: SealOpts): { sealed: Uint8Array; ck: string; seq: number } {
     const p = o.signer ? o.signer : this.person(who);
+    if (o.signer && !this.signers.has(hex(o.signer.pid))) this.signers.set(hex(o.signer.pid), o.signer);
     const author = this.person(who).pid;
     const device = this.device(dev);
     const ck = `${hex(author)}/${hex(device)}`;

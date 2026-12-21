@@ -21,6 +21,8 @@ export interface Minted {
   external_hpke_blob: string;
 }
 
+const PQ_SIGNED = new Set(['record.seal', 'record.seal_twice', 'record.seal_large']);
+
 export class Out {
   list: J[] = [];
   names = new Set<string>();
@@ -36,7 +38,9 @@ export class Out {
     if (opts.heavy && !process.env.PSSS_HEAVY) {
       assert(expected, `heavy vector ${name} needs a hand-written expectation`);
     } else {
-      const computed = compute(type, input);
+      let computed = compute(type, input);
+      // ML-DSA signs with fresh randomness: the vector keeps the signature it was made with, so that it computes the same again
+      if (PQ_SIGNED.has(type) && !input.sig_pq) { input = { ...input, sig_pq: computed.sig_pq }; computed = compute(type, input); }
       if (expected) assert.deepEqual(computed, expected, `hand-written expectation differs for ${name}`);
       exp = expected ?? computed;
     }

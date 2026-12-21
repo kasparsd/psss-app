@@ -113,7 +113,9 @@ export interface Membership {
 const roleOf = (roles: Map<string, number>, pid: Uint8Array) => roles.get(hex(pid)) ?? 0;
 const targetPid = (r: Rec): Uint8Array => {
   const t = r.payload.get(2) as Uint8Array | CMap;
-  return t instanceof Uint8Array ? t : (t.get(1) as Uint8Array);
+  // draft 6: a card names no pid itself, the pid is the hash of its three keys
+  if (t instanceof Uint8Array) return t;
+  try { return verifyCard(t).pid; } catch { return new Uint8Array(32); }
 };
 const asCard = (v: unknown): Card | string => {
   try { return verifyCard(v); } catch (e) { return e instanceof FormatError ? e.code : e instanceof CborError ? e.reason : 'bad_card'; }
@@ -314,11 +316,12 @@ function apply(r: Rec, s: MState, m: Membership): void {
     startEpoch(r.payload.get(4) as number, r.payload.get(5) as Uint8Array);
   } else if (r.kind === KIND.replace) {
     const old = r.payload.get(2) as Uint8Array;
-    const nu = (r.payload.get(3) as CMap).get(1) as Uint8Array;
+    const nu = asCard(r.payload.get(3)) as Card;
+    const nuPid = nu.pid;
     const reach = rules.cutEndsBeforeNewEpoch ? r.epoch - 1 : r.epoch;
     m.cuts.push({ pid: hex(old), record: hex(r.id), epoch: reach, cut: cutOf(r.payload.get(4) as [Uint8Array, number][]) });
     s.cutEpochs.set(hex(old), reach);
-    s.roles.set(hex(nu), roleOf(s.roles, old));
+    s.roles.set(hex(nuPid), roleOf(s.roles, old));
     s.roles.set(hex(old), 0);
     startEpoch(r.payload.get(5) as number, r.payload.get(6) as Uint8Array);
   }

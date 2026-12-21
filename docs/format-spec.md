@@ -1,8 +1,8 @@
 # Psss vault format, version 1: byte-level specification
 
-**Status: draft 5, 2026-11-23. Not reviewed, not implemented in the app.** The design and its reasons are in [vault format](format.md); this document says exactly what the bytes are, so that two people can implement it without talking to each other. Test vectors and a reference implementation for Node 24 are in `Packages/format/`. Post-quantum key wrapping is decided (2026-11-23, with a floor of iOS 26 and macOS 26). The draft still assumes one decision the owner has not confirmed: not reusing the age envelope. Everything is open to change until the independent review.
+**Status: draft 6, 2026-12-21. Not reviewed, not implemented in the app.** Draft 6 makes every signature a pair, Ed25519 and ML-DSA-65, both required (sections 1, 3, 4). The Node reference implementation and the vectors follow it; the Swift port and the check that CryptoKit can derive the same ML-DSA key from the seed (gate B2, section 11) are still to do. The design and its reasons are in [vault format](format.md); this document says exactly what the bytes are, so that two people can implement it without talking to each other. Test vectors and a reference implementation for Node 24 are in `Packages/format/`. Post-quantum key wrapping is decided (2026-11-23, with a floor of iOS 26 and macOS 26). The draft still assumes one decision the owner has not confirmed: not reusing the age envelope. Everything is open to change until the independent review.
 
-Draft 2 answered the 36 findings of the first independent implementation. Draft 3 answered the 12 findings of the second pass and the direction review of the same day. Drafts 4 and 5 answer the later passes and their independent validation. The [lists of changes](#12-changes) are at the end. `Packages/format/README.md` says which draft the reference implementation follows.
+Draft 2 answered the 36 findings of the first independent implementation. Draft 3 answered the 12 findings of the second pass and the direction review of the same day. Drafts 4 and 5 answer the later passes, and draft 6 the post-quantum review of the signatures and their independent validation. The [lists of changes](#12-changes) are at the end. `Packages/format/README.md` says which draft the reference implementation follows.
 
 The words MUST, SHOULD and MAY are used as in RFC 2119. “Group” is the keyed unit with members; a person's vault is every group they belong to.
 
@@ -15,7 +15,7 @@ Fixed for version 1. There is no negotiation and no algorithm field. A change of
 | Hash | SHA-256 |
 | Key derivation | HKDF-SHA256 (RFC 5869) |
 | Record and slot encryption | ChaCha20-Poly1305 (RFC 8439), 32-byte key, 12-byte nonce, 16-byte tag |
-| Signatures | Ed25519 (RFC 8032), with the checks of section 1.2 |
+| Signatures | Both of Ed25519 (RFC 8032) and ML-DSA-65 (FIPS 204, 32-byte seed form), each with the checks of section 1.2; a signature is valid only when both verify |
 | Wrapping a key to a person or device | HPKE (RFC 9180), base mode, single-shot, with the X-Wing KEM of section 1.1 (KEM id `0x647a`), KDF HKDF-SHA256 (`0x0001`) and AEAD AES-256-GCM (`0x0002`) |
 | Password hashing | Argon2id (RFC 9106), version `0x13`, with no secret and no associated data |
 | Structured data | CBOR (RFC 8949) in the deterministic form of section 2 |
@@ -45,6 +45,8 @@ In HPKE the encapsulated key `enc` is the ciphertext, and `Nsecret` is 32. This 
 
 A verifier MUST reject a signature whose `S` is not less than the group order, a signature or public key that is not a canonical encoding of a point, and a public key of small order. Without these rules two readers could disagree on whether a record is valid.
 
+For ML-DSA-65 a verifier MUST reject a public key that is not 1,952 bytes and a signature that is not 3,309 bytes, and MUST use the FIPS 204 verification with the empty context and no pre-hash. FIPS 204 verification rejects every modified signature (strong unforgeability), so, unlike Ed25519, no further malleability rule is needed. ML-DSA signing is hedged: it draws fresh randomness, so signing one message twice gives two valid signatures. Section 4.1 shows why that does not matter for sealing.
+
 ## 2. Deterministic CBOR
 
 Signed and hashed structures are CBOR restricted as follows. A decoder MUST reject anything else.
@@ -65,19 +67,25 @@ A person is a 32-byte **person secret** `PS`, generated at random. From it:
 
 ```
 sign_seed = HKDF(PS, salt = empty, info = "psss/v1/person/sign")     Ed25519 private seed
+pq_seed   = HKDF(PS, salt = empty, info = "psss/v1/person/sign-pq")  ML-DSA-65 seed (the 32-byte xi of FIPS 204)
 kem_seed  = HKDF(PS, salt = empty, info = "psss/v1/person/kem")      X-Wing private key
-pid       = the Ed25519 public key (32 bytes)
-kem_pk    = the X-Wing public key (1216 bytes)
+pk_ed     = the Ed25519 public key (32 bytes)
+pk_pq     = the ML-DSA-65 public key (1,952 bytes)
+kem_pk    = the X-Wing public key (1,216 bytes)
+pid       = SHA-256("psss/v1/pid" || pk_ed || pk_pq || kem_pk)       32 bytes
 ```
 
-Every device of a person holds `PS`. Records are signed with the person's key, not a device's: a device that holds `PS` could certify itself anyway, so a per-device signing key would add bytes and no security. A lost device is answered by replacing `PS` (section 6.4).
+Every device of a person holds `PS`. Records are signed with the person's two signing keys, not a device's: a device that holds `PS` could certify itself anyway, so a per-device signing key would add bytes and no security. A lost device is answered by replacing `PS` (section 6.4).
 
 A **person card** tells others how to wrap keys to a person:
 
 ```
-card = { 1: pid, 2: kem_pk, 3: sig }
-sig  = Ed25519(sign_seed, "psss/v1/card" || pid || kem_pk)
+card = { 1: pk_ed (32), 2: pk_pq (1,952), 3: kem_pk (1,216) }
 ```
+
+A card is not signed and names no `pid`: a reader computes the `pid` as the hash above, and a card is what it claims to be exactly when that hash is the `pid` it was found for. A card whose Ed25519 key fails section 1.2 is refused (`bad_card_key`). Because the `pid` is a hash, a person is named by all three keys at once, and a card can be handed over any channel.
+
+Cards travel inside records: the genesis payload (key 2), a member record that adds a person (key 2), and a replace record (key 3). A reader keeps every card it finds in a record that opens (the AEAD and the shape checks pass, section 9 step 2) and looks a card up by `pid`.
 
 ### 3.2 Device
 
@@ -113,7 +121,11 @@ record_id  = SHA-256(sealed)
 salt = HKDF(ikm = K_epoch, salt = SHA-256(body_without_9), info = "psss/v1/salt")
 ```
 
-`salt` is derived from the group key and the body before it is signed (section 4.3), not drawn at random. Every distinct body therefore has its own record key, the fixed nonce is never reused for two different bodies even if a device's random numbers fail, and everything in a sealed record except the signature is fixed by the body. The signature need not be: RFC 8032 signing is deterministic, but a signer MAY add randomness, as CryptoKit's does, and then sealing one body twice gives two valid records that differ in the signature and so in `record_id`. A writer therefore MUST seal a body once, and this is a security rule, not only a matter of order: the record key comes from the body without the signature and the nonce is fixed, so two seals of one body with different signatures encrypt two different plaintexts under the same key and nonce. Whoever holds both then learns the XOR of the two signatures, which says nothing about the content, and can compute the one-time authentication key of that one record and so make ciphertexts that pass the AEAD tag; the checks made after opening (the recomputed `salt`, the signature, the padding) are then all that stands, and they still refuse any changed body. A writer stores the sealed record durably before the record leaves the device, and every later attempt to deliver it sends those stored bytes. A writer that has lost the sealed bytes of a record that never left the device does not seal that body again: it writes the change as a new body with a new clock, which has its own key. A reader MUST recompute `salt` after opening, before it checks the signature, and reject a record where it differs, which also ties the record to the one group key it was sealed under. A sealed record is at most 1,052,760 bytes, which is the header, the largest plaintext and the tag.
+`salt` is derived from the group key and the whole body, **signatures included** (section 4.3), not drawn at random. Every distinct sealed body therefore has its own record key, and the fixed nonce is never reused for two different plaintexts, even if a device's random numbers fail. The signatures cover the header's `gid` and `epoch` but not the salt (section 4.3), so there is no cycle: sign the body without key 9, put both signatures in as key 9, then derive the salt from the finished body and seal.
+
+ML-DSA signing draws fresh randomness, so sealing the same fields twice gives two different signatures, two different salts and two unrelated record keys and `record_id`s. Nothing is encrypted twice under one key and nonce, which was the weakness of draft 5 with a randomised Ed25519 signer. Two such records are still a fork of the writer's own chain (section 4.4): a writer SHOULD seal a body once, store the sealed bytes durably before the record leaves the device, and resend those bytes. A writer that has lost the sealed bytes of a record that never left the device writes the change as a new body with a new clock.
+
+A reader MUST recompute `salt` after opening and reject a record where it differs, which also ties the record to the one group key it was sealed under. A sealed record is at most 1,052,760 bytes, which is the header, the largest plaintext and the tag.
 
 ### 4.2 Plaintext and padding
 
@@ -133,21 +145,22 @@ The plaintext is exactly `size(n)` bytes, so a length that is already a multiple
 | Key | Name | Value |
 | --- | --- | --- |
 | 1 | `v` | `1` |
-| 2 | `author` | `pid` of the signer, 32 bytes |
+| 2 | `author` | `pid` of the signer, 32 bytes (a hash, section 3.1; the card is found by it) |
 | 3 | `device` | `device_id`, 16 bytes |
 | 4 | `seq` | Position in this chain, from 1 |
 | 5 | `prev` | `record_id` of the record with `seq - 1` in this chain, or `null` when `seq` is 1 |
 | 6 | `clock` | `[wall_ms, counter]` (section 4.5) |
 | 7 | `kind` | Sections 5 and 6 |
 | 8 | `payload` | A map defined by `kind` |
-| 9 | `sig` | 64 bytes |
+| 9 | `sig` | `[sig_ed (64 bytes), sig_pq (3,309 bytes)]`, both required |
 | 10 | `mhead` | `record_id` of the newest membership record the author had accepted when writing. Present in content records (kinds 16 and above), absent in membership records, which carry `mprev` instead. |
 
 ```
-sig = Ed25519(author's sign_seed, "psss/v1/record-sig" || header || body_without_9)
+sig_ed = Ed25519(sign_seed, "psss/v1/record-sig/ed25519" || "PSR1" || gid || u32(epoch) || body_without_9)
+sig_pq = ML-DSA-65(pq_seed, "psss/v1/record-sig/mldsa65" || "PSR1" || gid || u32(epoch) || body_without_9)
 ```
 
-`body_without_9` is the same map without key 9, in deterministic form. The signature covers the header, so a record cannot be moved to another group or epoch, and a member who holds the group key cannot alter or re-seal another member's record.
+`body_without_9` is the same map without key 9, in deterministic form. Each signature covers the group id and the epoch, so a record cannot be moved to another group or epoch, and a member who holds the group key cannot alter another member's record. The two labels differ, so a signature of one kind is never valid for the other. The salt is outside the signed bytes (section 4.1). Both signatures MUST verify, against `pk_ed` and `pk_pq` of the card whose hash is `author`.
 
 A body whose payload does not have the shape its `kind` requires is malformed. A `kind` this document does not define is not malformed: the record is kept, takes its place in its chain and has no other effect.
 
@@ -276,7 +289,7 @@ replace = { 1: mprev, 2: old pid, 3: new card, 4: cut, 5: e, 6: commit(e), 7: K_
 Removing a person and replacing a person's secret each start a new epoch in the same record. The record is sealed under the new key `K_e`, so the removed person, or whoever holds the old secret, cannot read it or anything after it, and there is no moment when the person is gone and the old key is still in use. `e`, the commitment and `K_(e-1)` are as in section 6.3. The header of the record MUST name epoch `e`; a reader refuses a record of kind 3, 4 or 5 whose header names any other epoch. `cut` is always present, may be empty, and applies to the removed or old `pid`: their records beyond it, and all of their records in chains it does not list, are ignored if they are sealed in an epoch before `e`. A person who is removed and later added again writes in the epoch of their return with nothing further needed. Anything they seal in between is ignored by the ordinary rule of section 5, since they are not a member as of its `mhead`.
 
 - **Remove** is written by a manager. The person MUST be a member as of `mprev`.
-- **Replace** is written by a manager, or by the person themselves signed with the old key. The new `pid` MUST NOT already be a member and takes the old one's role. Whoever holds a person's secret is that person as far as this format can tell: if a thief replaces the secret first, a manager removes the thief's `pid` and adds the person again.
+- **Replace** is written by a manager, or by the person themselves signed with the old keys (both signatures, checked against the old card). The new `pid` MUST NOT already be a member and takes the old one's role. Whoever holds a person's secret is that person as far as this format can tell: if a thief replaces the secret first, a manager removes the thief's `pid` and adds the person again.
 
 The author wraps `K_e` to every remaining member (section 7.1) before writing the record.
 
@@ -373,7 +386,7 @@ Not yet shown: a second Apple Account and `CKShare`, push notifications, a recor
 ## 9. What a reader does with a sealed record
 
 1. **Can it be opened yet?** The header's magic is checked; a wrong one is discarded. A record for a `gid` or an epoch the reader has no key for **waits**: the key may arrive later.
-2. **Is it well formed?** The AEAD tag, the padding, the deterministic form of the body, the payload's shape for a known `kind`, the recomputed `salt`, `author`, and the signature over header and body. The checks are made in that order. A record that fails any of these is **discarded**; it can never become valid.
+2. **Is it well formed?** The AEAD tag, the padding, the deterministic form of the body, the payload's shape for a known `kind`, the recomputed `salt`, then the signatures. The checks are made in that order. A record that fails any of these is **discarded**; it can never become valid. Between the salt and the signatures the reader looks up the card for `author`: a record whose author has no card yet **waits** (`no_card`), takes part in no chain and cannot cause a fork, and a card that arrives in another record lets it through. The reader therefore works in two passes: open every record far enough to read it (tag, padding, body, payload, salt), collect the cards in them, then check signatures.
 3. **Does its chain reach it?** `seq`, `prev`, no fork, no gap, not held back for its clock. Otherwise it **waits**.
 4. **Is it allowed?** For membership records, section 6.5. For content records, the rules at the head of section 5. Otherwise it is **kept and ignored**, and still takes its place in its chain.
 
@@ -397,14 +410,25 @@ A discarded record is as if it had never been written. If a device finds that a 
 - A removed person keeps every key up to their removal and everything they read. A thief who holds a person's secret is that person until a manager removes them.
 - ChaCha20-Poly1305 does not commit to its key. The recomputed `salt` and the signature inside each record are what bind a record to one key; a reviewer should confirm that this is enough, also when two keys exist for one epoch number after a fork.
 - One person secret on every device signs and unwraps everything. A lost device is answered by replacing the secret and starting a new epoch in every group. The direction review prefers a certified key per device; the argument against is that every Apple device can read the secret from iCloud Keychain anyway. The reviewer is asked to judge both.
-- Everything in a sealed record but the signature is fixed by the body, so two writes of the same body under a deterministic signer are the same record. A body includes the author, device, `seq` and clock, so this cannot link two different changes; a reviewer should confirm nothing else follows.
-- Sealing is deterministic only with a deterministic signer, and CryptoKit's Ed25519 signer adds randomness. The owner decided on 2026-11-23 to keep the system's signer: a writer seals a body once and resends the stored bytes (section 4.1). Breaking that rule has two effects. The two records are a fork of the writer's own chain (section 4.4). And they reuse one key and nonce for two plaintexts that differ only in the signature, which gives away the authentication key of that one record; the checks after opening still refuse a changed body, the same reliance as in the item on key commitment above. The reviewer is asked whether that is enough, or whether the format should make the mistake harmless: by a record key that also depends on the signature, by a signature outside the encrypted part, or by requiring a deterministic signer, which CryptoKit does not offer. Not checked by any implementation yet: a reader could report two records with the same `salt` and different `record_id`s.
-- A person card proves who signed it, not that its `kem_pk` works. A wrong one harms only its owner.
+- A person card is checked by its hash, not by a signature: it proves the three keys belong together, not that `kem_pk` works. A wrong one harms only its owner. A card is found only inside a record, so a person who has never written or been added by a record the reader holds waits as `no_card`, never as an error.
+- **Residual risk of the signature pair.** An attacker who breaks both Ed25519 (a quantum computer) and ML-DSA-65 (a lattice break) can forge records and cards. ML-DSA-87 and SLH-DSA (hash-based, perhaps for the authority records only: genesis, member, epoch, remove, replace) were left out of version 1; the reviewer is asked whether the authority records should carry a hash-based signature too. No product claim is made that Psss is post-quantum, because it is not known whether iCloud Keychain, which carries `PS` between a person's devices, is.
+- **Gate B2, not yet run.** CryptoKit on iOS 26 and macOS 26 must derive ML-DSA-65 from a 32-byte seed and arrive at the public key Node derives. Until a Mac has shown that, the Swift port cannot be written. Fallback if it fails: Ed25519 only, plus a rule that holds a record sealed under epoch e whose `wall_ms` is later than the epoch e+1 record's (untested).
+- The salt now covers the ML-DSA signature, so a second signature of the same fields is a different salt (section 4.1). The key-commitment item above stands: the recomputed salt and the signatures are what bind a record to one key.
 - File and folder names in a folder location show person and device identifiers, the number of records and when they were written.
 - X-Wing comes from an Internet-Draft. The reference implementation agrees with Python's `cryptography` in both directions and, since 2026-11-23, with CryptoKit: CryptoKit derives the same key pair from the 32-byte seed, opens every wrapped key and device slot in the vectors, and what it seals opens in the reference implementation. CryptoKit takes no randomness from the caller, so the vectors with fixed encapsulation randomness cannot be reproduced by it, only opened. Go is still to be shown.
 - CryptoKit's Ed25519 verifier does not make the checks of section 1.2: it accepts signatures under public keys of small order, at a rate of about one in the key's order, which also shows it checks the equation without the cofactor. An implementation on CryptoKit therefore needs its own checks in front of it, as the Swift implementation has. Section 1.2 does not say whether the equation is cofactored; a reviewer should say whether it must.
 
 ## 12. Changes
+
+### Since draft 5, post-quantum signatures (draft 6, 2026-12-21)
+
+- **Every record carries two signatures**, Ed25519 and ML-DSA-65, both required (1, 4.3). Body key 9 is `[sig_ed, sig_pq]`; the signed bytes carry a label per algorithm, `PSR1`, `gid` and `epoch`, not the salt.
+- **The salt is derived from the whole body, signatures included** (4.1). This replaces the rule that a writer must seal a body once: a second ML-DSA signature gives a second salt, so no key and nonce are used for two plaintexts. Vectors `record/same-body-second-signature` and `record/salt-derived` show it. The older item on CryptoKit's randomised Ed25519 signer is gone from section 11.
+- **`pid` is a hash of three public keys and a card is unsigned** (3.1). `bad_card_signature` is replaced by `bad_card_key` (`bad_card` stays for a card of the wrong shape); slots still check `PS` against the `pid` (7.2).
+- **A reader works in two passes and a record can wait for a card** (9). New code `no_card`, disposition wait. A bad salt is discarded before the wait.
+- **Size, measured with the reference implementation:** a sealed record is 3,672 to 3,928 bytes for small changes (draft 5: about 600). One record is verified in about 2.1 ms with Ed25519 in pure JavaScript (1.4 ms of that), ML-DSA-65 verification about 0.15 ms.
+- **Vectors** carry the ML-DSA signatures as minted data (`Packages/format/scripts/minted-pq-signatures.json`) because signing is randomised; the generator replays them so the files are reproducible.
+- **Open:** gate B2 and the Swift port.
 
 ### Since draft 5, from the Swift implementation (2026-11-23)
 

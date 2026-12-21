@@ -12,6 +12,7 @@ import { groupVectors } from './vec-group.ts';
 import { schemaVectors } from './vec-schema.ts';
 import { chunkVectors, externalInputs, folderVectors, slotVectors, wrapVectors } from './vec-keys.ts';
 import { H } from './vec-common.ts';
+import { installPqTable } from './pq-table.ts';
 import type { J, Minted } from './vec-common.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -19,7 +20,15 @@ export const VECTOR_DIR = join(here, '..', 'vectors');
 const MINTED_PATH = join(here, 'minted.json');
 export type { Minted };
 
+/** How ML-DSA signatures are obtained while generating: replayed from scripts/minted-pq-signatures.json, or (with --mint-sigs) made and stored. */
+export let pqMode: 'replay' | 'mint' = 'replay';
+
 export function buildVectors(minted: Minted): Record<string, J> {
+  const restore = installPqTable(pqMode);
+  try { return build(minted); } finally { restore(); }
+}
+
+function build(minted: Minted): Record<string, J> {
   rememberArgon2(true); // the default-parameter derivation takes about a second: do it once per run (the tests assert this)
   const s = new Scenario();
   return {
@@ -66,6 +75,7 @@ if (import.meta.main) {
     console.log('external ciphertexts stored');
     process.exit(0);
   }
+  if (arg('--mint-sigs')) pqMode = 'mint';
   const files = buildVectors(loadMinted());
   mkdirSync(VECTOR_DIR, { recursive: true });
   let total = 0;

@@ -7,7 +7,8 @@ import { hex } from '../../format/src/bytes.ts';
 import { cmap, type CborValue } from '../../format/src/cbor.ts';
 import { writeSegment } from '../../format/src/folder.ts';
 import { derivePerson, type Person } from '../../format/src/keys.ts';
-import { KIND, keyRing, openRecord, sealRecord, type Rec } from '../../format/src/record.ts';
+import { KIND, keyRing, openMany, sealRecord, type Rec } from '../../format/src/record.ts';
+import { CardBook, cardOf } from '../../format/src/keys.ts';
 import { openSlot, unwrapGroupKey } from '../../format/src/slots.ts';
 import { readFrames } from '../../format/src/folder.ts';
 import { createVault, seededRandom, type CreateOptions, type Vault } from '../src/index.ts';
@@ -75,8 +76,11 @@ export class Insider {
   /** every record in the folder, in chain and sequence order */
   records(): Rec[] {
     const ring = keyRing([[this.gid, 0, this.key]]);
-    const out: Rec[] = [];
-    for (const seg of readSegments(this.location, this.gidHex)) for (const f of readFrames(seg.data).frames) out.push(openRecord(f, ring));
+    const frames: Uint8Array[] = [];
+    for (const seg of readSegments(this.location, this.gidHex)) for (const f of readFrames(seg.data).frames) frames.push(f);
+    const cards = new CardBook(); cards.add(cardOf(this.person));
+    const { recs: out, failed } = openMany(frames, ring, cards);
+    if (failed.length) throw failed[0]!.error;
     return out.sort((a, b) => (hex(a.device) < hex(b.device) ? -1 : hex(a.device) > hex(b.device) ? 1 : a.seq - b.seq));
   }
   chainDirs(): string[] { return readdirSync(join(this.location, 'groups', this.gidHex, 'log')); }
