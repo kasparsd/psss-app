@@ -205,6 +205,8 @@ Read this section as the plan for phase 2 (2026-11-24). For 1.0 the spikes and t
 
 ## Post-quantum signatures (draft 6, 2026-12-21)
 
+Decisions, measurements, roadmap and open review findings are kept in [post-quantum](post-quantum.md); this section is the summary.
+
 Key wrapping was already hybrid post-quantum (X-Wing). Signatures were Ed25519 only, so a quantum computer could forge any record and any card. Every record now carries two signatures, Ed25519 and ML-DSA-65 (FIPS 204), and both must verify. The person's `pid` is a SHA-256 hash of the two public signing keys and the X-Wing key; the card is those three keys, unsigned and checked by the hash. The salt is derived from the whole body, signatures included.
 
 What each break does, alone and together (the exposure the format has):
@@ -219,7 +221,7 @@ What each break does, alone and together (the exposure the format has):
 
 Costs, measured with the Node reference implementation: a sealed record is 3,672 to 3,928 bytes instead of about 600 (the signature alone is 3,309 bytes), ML-DSA-65 verification about 0.15 ms and signing about 0.8 ms; the pure-JavaScript Ed25519 check (1.4 ms) still dominates. 20,000 records take about 42 s to fold and verify in the reference implementation, about 3 s more than without ML-DSA. The cost for the AutoFill extension (key derivation, signing time, memory on the oldest supported phone) has not been measured and needs a Mac.
 
-Not decided or not done: whether CryptoKit derives the same ML-DSA-65 key from a seed (gate B2: if not, the fallback is Ed25519 only plus an epoch-clock rule); ML-DSA-87 or SLH-DSA for the authority records (left to the outside reviewer); whether iCloud Keychain, which carries the person secret, is post-quantum. No product claim of "post-quantum" is made until these are answered.
+Not decided or not done: whether CryptoKit derives the same ML-DSA-65 key from a seed (gate B2: if not, the fallback is Ed25519 only plus an epoch-clock rule (a new draft, since the `pid` hash includes the ML-DSA key; see [post-quantum](post-quantum.md))); ML-DSA-87 or SLH-DSA for the authority records (left to the outside reviewer); whether iCloud Keychain, which carries the person secret, is post-quantum. No product claim of "post-quantum" is made until these are answered.
 
 ## Roadmap
 
