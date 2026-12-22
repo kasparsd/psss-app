@@ -97,7 +97,7 @@ test('(d) two records swapped are reported: two files swapped, and two frames ou
   }
 });
 
-test('(d) a record sealed by someone the membership chain does not allow is reported and never shown', (t) => {
+test('(d) a record sealed by someone no membership record introduces waits, is reported and never shown (draft 6: no card, no check)', (t) => {
   const { e, ins } = populated(t);
   const stranger = derivePerson(seededRandom('stranger')(32));
   const device = seededRandom('stranger-device')(16);
@@ -105,7 +105,7 @@ test('(d) a record sealed by someone the membership chain does not allow is repo
   ins.put(sealed, { author: stranger.pid, device, seq: 1 });
   const v = reopen(e);
   const report = v.verify();
-  const p = report.problems.find((x) => x.code === 'unauthorized_author');
+  const p = report.problems.find((x) => x.code === 'unknown_author');
   assert.ok(p, `the record of a non-member is named: ${JSON.stringify(report.problems)}`);
   assert.equal(p!.location, e.location, 'with its location');
   assert.equal(v.list().some((i) => i.title === 'Evil'), false, 'and what it says is not shown');
@@ -252,15 +252,16 @@ test('(i) a fork is an issue in each location', (t) => {
   supersetOfIssues(v);
 });
 
-test('(i) a record of a non-member is an issue', (t) => {
+test('(i) a record of someone no membership record introduces is an issue (it waits)', (t) => {
   const { e, ins } = populated(t, 'issues-stranger');
   const stranger = derivePerson(seededRandom('stranger')(32));
   const device = seededRandom('stranger-device')(16);
   ins.put(ins.seal(stranger, device, 1, null, ins.itemPayload(seededRandom('evil-item')(16), 'Evil'), e.clock.now() + 1), { author: stranger.pid, device, seq: 1 });
   const v = reopen(e);
-  const p = v.issues.find((i) => i.code === 'unauthorized_author');
+  // nobody introduced this author, so nothing can be checked: it waits for a membership record that carries the card
+  const p = v.issues.find((i) => i.code === 'unknown_author');
   assert.ok(p, JSON.stringify(v.issues));
-  assert.equal(p!.plain, `A record in ${e.location} was written by someone who is not allowed to write to this vault and is ignored.`);
+  assert.equal(p!.plain, `A record in ${e.location} was written by someone this computer has not been introduced to yet (their keys arrive with the change of members that adds them), so it waits.`);
   supersetOfIssues(v);
 });
 

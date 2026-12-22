@@ -666,7 +666,7 @@ export function schemaVectors(): J {
   const T0 = BASE_MS;
   const ITEM = itemId('i1');
   const sealedVector = (name: string, description: string, show: string[], groups: { name: string; s: Scenario; recs: { sealed: Uint8Array }[] }[], want: J) =>
-    add(`sealed/${name}`, description, 'schema.sealed', { item: H(ITEM), show, groups: groups.map((g) => ({ name: g.name, gid: H(g.s.gid), keys: g.s.keyList(), records: g.recs.map((r) => H(r.sealed)), now_ms: T0 + 1_000_000 })) },
+    add(`sealed/${name}`, description, 'schema.sealed', { item: H(ITEM), show, groups: groups.map((g) => ({ name: g.name, gid: H(g.s.gid), cards: g.s.cardList(), keys: g.s.keyList(), records: g.recs.map((r) => H(r.sealed)), now_ms: T0 + 1_000_000 })) },
       { views: want, rejected: Object.fromEntries(groups.map((g) => [g.name, []])) });
   const write = (s: Scenario, who: string, dev: string, wall: number, c: ItemChange) => s.seal(who, dev, KIND.item, c.payload(ITEM), { clock: [wall, 0] });
   { // two devices each add a website while offline

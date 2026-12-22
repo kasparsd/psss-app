@@ -84,12 +84,12 @@ test('any single flipped bit of a sealed record is rejected', () => {
   const { s, recs } = randomGroup(7);
   const rec = recs[3]!;
   const ring = s.ring();
-  assert.doesNotThrow(() => openRecord(rec.sealed, ring));
+  assert.doesNotThrow(() => openRecord(rec.sealed, ring, s.cards()));
   let rejected = 0;
   for (let bit = 0; bit < rec.sealed.length * 8; bit++) {
     const c = rec.sealed.slice();
     c[bit >> 3]! ^= 1 << (bit & 7);
-    assert.throws(() => openRecord(c, ring), `bit ${bit}`);
+    assert.throws(() => openRecord(c, ring, s.cards()), `bit ${bit}`);
     rejected++;
   }
   assert.equal(rejected, rec.sealed.length * 8);
@@ -197,7 +197,7 @@ test('the whole reader never throws on a random mix of valid records, with or wi
   const { s, recs, r } = randomGroup(9);
   for (let i = 0; i < 20; i++) {
     const subset = recs.filter(() => r.next() < 0.7);
-    const opened = subset.map((x) => openRecord(x.sealed, s.ring()));
+    const opened = subset.map((x) => openRecord(x.sealed, s.ring(), s.cards()));
     assert.doesNotThrow(() => evaluateGroup(s.gid, sortRecords(opened)));
   }
 });

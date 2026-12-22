@@ -10,14 +10,14 @@
           {
             "wall": 2,
             "counter": 0,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           },
           {
             "wall": 1,
             "counter": 9,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           }
@@ -39,21 +39,21 @@
           {
             "wall": 5,
             "counter": 2,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           },
           {
             "wall": 5,
             "counter": 1,
-            "author": "df93434c24736593a5d88b596e29fc215c78babb05bcb74961af0bb9f3135f0f",
+            "author": "30c6263c0f9f5eab9a955dc113c2351821b3130ad1663eebafef11ed10f29551",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           },
           {
             "wall": 5,
             "counter": 3,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           }
@@ -76,14 +76,14 @@
           {
             "wall": 5,
             "counter": 0,
-            "author": "df93434c24736593a5d88b596e29fc215c78babb05bcb74961af0bb9f3135f0f",
+            "author": "30c6263c0f9f5eab9a955dc113c2351821b3130ad1663eebafef11ed10f29551",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           },
           {
             "wall": 5,
             "counter": 0,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           }
@@ -91,8 +91,8 @@
       },
       "expected": {
         "order": [
-          1,
-          0
+          0,
+          1
         ]
       }
     },
@@ -105,14 +105,14 @@
           {
             "wall": 5,
             "counter": 0,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "85d922c7e256a809f956e6a3d37e1f3f",
             "seq": 1
           },
           {
             "wall": 5,
             "counter": 0,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           }
@@ -134,14 +134,14 @@
           {
             "wall": 5,
             "counter": 0,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 3
           },
           {
             "wall": 5,
             "counter": 0,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 2
           }
@@ -192,14 +192,14 @@
           {
             "wall": 4294967296,
             "counter": 0,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           },
           {
             "wall": 4294967295,
             "counter": 4294967296,
-            "author": "b4c4c280fd4e74896f0f26830167b5c37248fbeb8641bb491c1b1c6fd7487338",
+            "author": "663beb1d1e11c7a15ab1c2f07372c4e781dfe103d8d4165b527ad8548bcf5b90",
             "device": "f0e83fb87620a2a38491013294e49a66",
             "seq": 1
           }

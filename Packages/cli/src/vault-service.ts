@@ -1215,8 +1215,11 @@ class RealVaultService implements VaultService {
       case 'unreadable_location':
         return `${where} could not be read.`;
       case 'unauthorized_author':
-      case 'waiting_for_membership':
         return `A record in ${where} was written by someone who was not\nallowed to write it, so it is ignored.`;
+      case 'unknown_author':
+        return `A record in ${where} was written by someone this computer\nhas not been introduced to yet, so it waits.`;
+      case 'waiting_for_membership':
+        return `A record in ${where} depends on a change of members\nthis computer has not seen yet, so it waits.`;
       default:
         return `Something in ${where} does not add up.\nRun psss verify --verbose for the details.`;
     }

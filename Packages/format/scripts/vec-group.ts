@@ -20,7 +20,7 @@ function groupVector(o: Out, name: string, desc: string, s: Scenario, labels: La
   const people: J = {};
   for (const [k, p] of s.persons) people[k] = H(p.pid);
   const recs = order ? order(Object.values(labels)) : Object.values(labels);
-  return o.add(`group/${name}`, desc, 'group.evaluate', { gid: H(s.gid), keys: s.keyList(), records: [...recs.map((r) => H(r.sealed)), ...raw.map(H)], ...extra, labels: lab, people });
+  return o.add(`group/${name}`, desc, 'group.evaluate', { gid: H(s.gid), cards: s.cardList(), keys: s.keyList(), records: [...recs.map((r) => H(r.sealed)), ...raw.map(H)], ...extra, labels: lab, people });
 }
 
 const D = (name: string) => (name === 'alice' ? 'a1' : `${name}1`);
@@ -78,7 +78,7 @@ export function groupVectors(): J {
     assert.equal(v.expected.epoch, 1);
     // The removed person's view: he holds only K_0, so the removal record (sealed under K_1) cannot be opened and the chain stops before it.
     const view = o.add('group/removed-person-holds-only-the-old-key', 'The same records read by someone who holds only K_0 (the removed person): the removal, bob\'s record sealed with K_1 and alice\'s epoch-1 record are sealed under K_1 and wait for a key (no_key), so the chain stops at bob\'s addition and bob\'s records are judged as of it. There is no state of waiting for a new key for the group; this reader just cannot read on.',
-      'group.evaluate', { gid: H(s.gid), keys: s.keyList().filter((k) => k.epoch === 0), records: Object.values(labels).map((r) => H(r.sealed)), labels: {}, people: {} });
+      'group.evaluate', { gid: H(s.gid), cards: s.cardList(), keys: s.keyList().filter((k) => k.epoch === 0), records: Object.values(labels).map((r) => H(r.sealed)), labels: {}, people: {} });
     assert.deepEqual(view.expected.rejected.map((r: J) => [r.code, r.disposition]), [['no_key', 'wait'], ['no_key', 'wait'], ['no_key', 'wait']]);
     assert.equal(view.expected.epoch, 0);
     // By hand: the three records under K_1 are not seen at all; the chain ends at bob's addition, so all of bob's records are judged as of it (a writer, no cut yet).
@@ -87,8 +87,8 @@ export function groupVectors(): J {
     for (const [k, r] of Object.entries(seen)) assert.equal(outcome(view, r), k === 'g' || k === 'addBob' ? 'chain' : 'accepted', k);
     assert.deepEqual(stateView(view.expected.state, NAMES), { i1: { deleted: false, fields: { n: 9 } } });
     o.add('membership/remove-sealed-under-new-key-unreadable-with-old-key', 'The removal record opened with K_0 only: it is sealed under K_1, so it waits for a key (6.4: the removed person cannot read it).', 'record.open',
-      { keys: s.keyList().filter((k) => k.epoch === 0), sealed: H(remove.sealed) }, E('no_key', 'wait'));
-    o.add('membership/remove-opens-with-new-key', 'The same record opened with K_1.', 'record.open', { keys: s.keyList().filter((k) => k.epoch === 1), sealed: H(remove.sealed) });
+      { cards: s.cardList(), keys: s.keyList().filter((k) => k.epoch === 0), sealed: H(remove.sealed) }, E('no_key', 'wait'));
+    o.add('membership/remove-opens-with-new-key', 'The same record opened with K_1.', 'record.open', { cards: s.cardList(), keys: s.keyList().filter((k) => k.epoch === 1), sealed: H(remove.sealed) });
   }
   { // lower writer to reader; raising needs a new epoch
     const s = new Scenario();
@@ -129,9 +129,9 @@ export function groupVectors(): J {
     const s = new Scenario();
     const g = s.genesis(); const addBob = s.setRole('alice', 'a1', 'bob', 2, { card: true });
     const bad = s.raw('alice', 'a1', KIND.member, cmap([[1, addBob.id], [2, s.person('bob').pid], [3, 0], [4, []]]));
-    o.add('membership/kind-2-with-role-0-is-malformed', 'Kind 2 with role 0: removing a person is kind 5 (6.4), and role is 1, 2 or 3 (6.2). The payload does not have the shape the kind requires, so the record is discarded.', 'record.open', { keys: s.keyList(), sealed: H(bad) }, E('bad_payload', 'discard'));
+    o.add('membership/kind-2-with-role-0-is-malformed', 'Kind 2 with role 0: removing a person is kind 5 (6.4), and role is 1, 2 or 3 (6.2). The payload does not have the shape the kind requires, so the record is discarded.', 'record.open', { cards: s.cardList(), keys: s.keyList(), sealed: H(bad) }, E('bad_payload', 'discard'));
     const bad4 = s.raw('alice', 'a1', KIND.member, cmap([[1, addBob.id], [2, s.person('bob').pid], [3, 4]]));
-    o.add('membership/kind-2-with-role-4-is-malformed', 'Kind 2 with role 4.', 'record.open', { keys: s.keyList(), sealed: H(bad4) }, E('bad_payload', 'discard'));
+    o.add('membership/kind-2-with-role-4-is-malformed', 'Kind 2 with role 4.', 'record.open', { cards: s.cardList(), keys: s.keyList(), sealed: H(bad4) }, E('bad_payload', 'discard'));
     void g;
   }
   { // invalid membership records
@@ -442,7 +442,7 @@ export function groupVectors(): J {
     const z = new Scenario();
     z.minReader = 0; z.gid = gidOf(z.person('alice').pid, z.nonce, z.key(0), 0);
     const zero = z.raw('alice', 'a1', KIND.genesis, cmap([[1, z.nonce], [2, makeCard(z.person('alice'))], [3, commitOf(z.gid, 0, z.key(0))], [4, 0]]), { epoch: 0 });
-    o.add('membership/genesis-min-reader-0-is-malformed', 'A genesis with min_reader 0 (its gid computed with 0, everything else valid): min_reader is at least 1 (6.1, draft 4), so the payload is malformed and the record is discarded.', 'record.open', { keys: z.keyList(), sealed: H(zero) }, E('bad_payload', 'discard'));
+    o.add('membership/genesis-min-reader-0-is-malformed', 'A genesis with min_reader 0 (its gid computed with 0, everything else valid): min_reader is at least 1 (6.1, draft 4), so the payload is malformed and the record is discarded.', 'record.open', { cards: z.cardList(), keys: z.keyList(), sealed: H(zero) }, E('bad_payload', 'discard'));
     const zv = groupVector(o, 'genesis-min-reader-0-is-refused', 'The same genesis given to the whole reader: it is discarded (bad_payload), so the group has no chain at all.', z, {}, {}, [zero]);
     assert.deepEqual(zv.expected.rejected, [{ index: 0, code: 'bad_payload', disposition: 'discard' }]);
     assert.deepEqual(zv.expected.chain, []);
@@ -450,7 +450,7 @@ export function groupVectors(): J {
     const w = new Scenario();
     w.minReader = 4294967295; w.gid = gidOf(w.person('alice').pid, w.nonce, w.key(0), 4294967295);
     const big = w.raw('alice', 'a1', KIND.genesis, cmap([[1, w.nonce], [2, makeCard(w.person('alice'))], [3, commitOf(w.gid, 0, w.key(0))], [4, 4294967296]]), { epoch: 0 });
-    o.add('membership/genesis-min-reader-2-pow-32-is-malformed', 'A genesis with min_reader 4294967296 (2^32), one more than fits the u32 of the gid (3.3): the payload is malformed and the record is discarded (6.1, draft 4: at most 2^32 - 1).', 'record.open', { keys: w.keyList(), sealed: H(big) }, E('bad_payload', 'discard'));
+    o.add('membership/genesis-min-reader-2-pow-32-is-malformed', 'A genesis with min_reader 4294967296 (2^32), one more than fits the u32 of the gid (3.3): the payload is malformed and the record is discarded (6.1, draft 4: at most 2^32 - 1).', 'record.open', { cards: w.cardList(), keys: w.keyList(), sealed: H(big) }, E('bad_payload', 'discard'));
     const bv = groupVector(o, 'genesis-min-reader-2-pow-32-is-refused', 'The same genesis given to the whole reader: it is discarded (bad_payload), so the group has no chain, and is not reported as unsupported.', w, {}, {}, [big]);
     assert.deepEqual(bv.expected.rejected, [{ index: 0, code: 'bad_payload', disposition: 'discard' }]);
     assert.deepEqual(bv.expected.chain, []);
@@ -581,7 +581,7 @@ export function groupVectors(): J {
       { i1: { deleted: false, fields: { n: 1, m: 2 } } }, NAMES);
     assert.equal(v.expected.roles[H(s.person('bob2').pid)], 2); assert.equal(v.expected.roles[H(s.person('bob').pid)], 0);
     o.add('membership/replace-sealed-under-new-key-unreadable-with-old-key', 'The replace record opened with K_0 only: it is sealed under K_1, so it waits for a key.', 'record.open',
-      { keys: s.keyList().filter((k) => k.epoch === 0), sealed: H(rep.sealed) }, E('no_key', 'wait'));
+      { cards: s.cardList(), keys: s.keyList().filter((k) => k.epoch === 0), sealed: H(rep.sealed) }, E('no_key', 'wait'));
   }
   { // rules
     const s = new Scenario();
@@ -748,8 +748,8 @@ export function groupVectors(): J {
     const g = s.genesis('a1');
     const mkCp = (writes: CborValue[]) => s.raw('alice', 'a1', KIND.checkpoint, checkpointPayload([[itemId('a'), new Map([['title', writes]]) as CborValue]], [], [], undefined), {});
     const w: CborValue = [1, [BASE_MS, 0, s.person('alice').pid, s.device('a1'), 1], 'T'];
-    o.add('checkpoint/field-with-one-write-opens', 'A checkpoint whose field "title" carries one write: well formed.', 'record.open', { keys: s.keyList(), sealed: H(mkCp([w])) });
-    o.add('checkpoint/field-with-no-writes-is-malformed', 'The same checkpoint with an empty array of writes for "title" (the same bytes otherwise): a field carries at least its winning write, so the payload is malformed and the record is discarded (bad_payload).', 'record.open', { keys: s.keyList(), sealed: H(mkCp([])) }, E('bad_payload', 'discard'));
+    o.add('checkpoint/field-with-one-write-opens', 'A checkpoint whose field "title" carries one write: well formed.', 'record.open', { cards: s.cardList(), keys: s.keyList(), sealed: H(mkCp([w])) });
+    o.add('checkpoint/field-with-no-writes-is-malformed', 'The same checkpoint with an empty array of writes for "title" (the same bytes otherwise): a field carries at least its winning write, so the payload is malformed and the record is discarded (bad_payload).', 'record.open', { cards: s.cardList(), keys: s.keyList(), sealed: H(mkCp([])) }, E('bad_payload', 'discard'));
     void g;
   }
   { // purge request (5.4)

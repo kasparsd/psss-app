@@ -4,8 +4,8 @@ import { concat, cmp, eq, label, readU32, u32, zeros } from './bytes.ts';
 import { CborError, cmap, decode, encode, isBytes, isMap, isUint, onlyKeys, strictlySortedByEncoding,
          type CborValue, type CMap } from './cbor.ts';
 import { limits, rules } from './limits.ts';
-import { AeadError, chachaOpen, chachaSeal, ed25519Check, ed25519Sign, hkdf, sha256 } from './prims.ts';
-import { cardShape, FormatError, type Person } from './keys.ts';
+import { AeadError, chachaOpen, chachaSeal, ed25519Check, ed25519Sign, hkdf, MLDSA65_SIG_LEN, mldsa65Check, mldsa65Sign, sha256 } from './prims.ts';
+import { CardBook, cardShape, FormatError, verifyCard, type Card, type Person } from './keys.ts';
 
 export const MAGIC = new TextEncoder().encode('PSR1');
 export const HEADER_LEN = 72; // 4.1
@@ -30,8 +30,9 @@ export function header(gid: Uint8Array, epoch: number, salt: Uint8Array): Uint8A
 /** 4.1 rk = HKDF(ikm = K_epoch, salt = salt, info = "psss/v1/record") */
 export const recordKey = (groupKey: Uint8Array, salt: Uint8Array): Uint8Array => hkdf(groupKey, salt, label('psss/v1/record'));
 
-/** 4.1 (draft 3) salt = HKDF(ikm = K_epoch, salt = SHA-256(body_without_9), info = "psss/v1/salt"). */
-export const deriveSalt = (groupKey: Uint8Array, bodyWithout9: CMap): Uint8Array => hkdf(groupKey, sha256(encode(bodyWithout9)), label('psss/v1/salt'));
+/** 4.1 (draft 6) salt = HKDF(ikm = K_epoch, salt = SHA-256(body), info = "psss/v1/salt"), where body is the whole body,
+ *  signatures included. A second seal of one body, with other (random) signatures, therefore gets another salt and another record key. */
+export const deriveSalt = (groupKey: Uint8Array, body: CMap): Uint8Array => hkdf(groupKey, sha256(encode(body)), label('psss/v1/salt'));
 
 /** 4.2 plaintext = u32(len(body)) || body || zero bytes (padded to size(n)). */
 export function padPlaintext(body: Uint8Array): Uint8Array {
@@ -69,18 +70,24 @@ export function bodyMap(f: BodyFields): CMap {
   return cmap([...m.entries()] as [number, CborValue][]);
 }
 
-/** 4.3 sig = Ed25519(author's sign_seed, "psss/v1/record-sig" || header || body_without_9) */
-export const signedBytes = (hdr: Uint8Array, bodyWithout9: CMap): Uint8Array =>
-  concat(label('psss/v1/record-sig'), hdr, encode(bodyWithout9));
+export type SigAlg = 'ed25519' | 'mldsa65';
 
-/** Sealing is deterministic (4.1): the salt is derived from the key and the body. `opts.salt` is for negative vectors only. */
+/** 4.3 (draft 6) what each signature covers: its own label, the magic, gid and epoch (the header without the salt), and the body
+ *  without key 9. The salt is not signed: it is derived from the signed body and checked by recomputing it. */
+export const signedBytes = (alg: SigAlg, gid: Uint8Array, epoch: number, bodyWithout9: CMap): Uint8Array =>
+  concat(label(`psss/v1/record-sig/${alg}`), MAGIC, gid, u32(epoch), encode(bodyWithout9));
+
+export interface SigOverride { ed?: Uint8Array; pq?: Uint8Array }
+
+/** The salt is derived from the key and the body, signatures included (4.1). A writer seals a body once and resends the stored bytes:
+ *  two seals of one body are two records at one seq, a fork of its own chain (4.4). `opts.salt` and `opts.sigOverride` are for negative vectors only. */
 export function sealRecord(signer: Person, gid: Uint8Array, epoch: number, groupKey: Uint8Array, f: BodyFields,
-                           opts: { sigOverride?: Uint8Array; salt?: Uint8Array } = {}): Uint8Array {
+                           opts: { sigOverride?: SigOverride; salt?: Uint8Array } = {}): Uint8Array {
   const body = bodyMap(f);
+  const ed = opts.sigOverride?.ed ?? ed25519Sign(signer.signSeed, signedBytes('ed25519', gid, epoch, body));
+  const pq = opts.sigOverride?.pq ?? mldsa65Sign(signer.pqSeed, signedBytes('mldsa65', gid, epoch, body));
+  body.set(9, [ed, pq]);
   const salt = opts.salt ?? deriveSalt(groupKey, body);
-  const h = header(gid, epoch, salt);
-  const sig = opts.sigOverride ?? ed25519Sign(signer.signSeed, signedBytes(h, body));
-  body.set(9, sig);
   return sealPlaintext(gid, epoch, groupKey, salt, padPlaintext(encode(body)));
 }
 
@@ -117,8 +124,14 @@ export function keyRing(entries: [Uint8Array, number, Uint8Array][]): KeyRing {
   };
 }
 
-/** Section 9, steps 1 and 2. Throws FormatError: disposition `wait` for a record without a key yet, `discard` for the rest. */
-export function openRecord(sealed: Uint8Array, ring: KeyRing): Rec {
+/** A record opened and well formed, whose signatures have not been checked yet. It takes no part in any chain until `verifyRecord` passes it. */
+export interface Parsed {
+  sealed: Uint8Array; gid: Uint8Array; epoch: number; key: Uint8Array; salt: Uint8Array;
+  fields: BodyFields; payload: CMap; body: CMap; saltBad: boolean;
+}
+
+/** Section 9, steps 1 and 2 up to the signatures. Throws FormatError: disposition `wait` for a record without a key yet, `discard` for the rest. */
+export function parseRecord(sealed: Uint8Array, ring: KeyRing): Parsed {
   // Step 1: can it be opened yet?
   if (sealed.length < HEADER_LEN + TAG_LEN) throw new FormatError('too_short', 'discard');
   if (!eq(sealed.subarray(0, 4), MAGIC)) throw new FormatError('bad_magic', 'discard');
@@ -130,7 +143,7 @@ export function openRecord(sealed: Uint8Array, ring: KeyRing): Rec {
   // Step 2: is it well formed?
   if (sealed.length > limits.maxSealed) throw new FormatError('too_large', 'discard');
   const hdr = sealed.subarray(0, HEADER_LEN);
-  const salt = sealed.subarray(40, 72);
+  const salt = sealed.slice(40, 72);
   let plaintext: Uint8Array | null = null;
   let key: Uint8Array = keys[0]!;
   for (const k of keys) {
@@ -146,25 +159,75 @@ export function openRecord(sealed: Uint8Array, ring: KeyRing): Rec {
   let body: CborValue;
   try { body = decode(plaintext.subarray(4, 4 + len)); }
   catch (e) { if (e instanceof CborError) throw new FormatError('bad_body', 'discard', e.reason); throw e; }
-  const f = bodyFields(body);
+  const fields = bodyFields(body);
   let payload: CMap;
-  try { payload = checkPayload(f.kind, f.payload); }
+  try { payload = checkPayload(fields.kind, fields.payload); }
   catch (e) { if (e instanceof CborError) throw new FormatError('bad_payload', 'discard', e.message); throw e; }
   const m = body as CMap;
+  // 4.1 (draft 6): the salt is derived from the whole body, signatures included
+  const saltBad = rules.checkSalt && !eq(deriveSalt(key, m), salt);
+  return { sealed, gid, epoch, key, salt, fields, payload, body: m, saltBad };
+}
+
+/** 9 (draft 6): the cards a record carries are a genesis record's creator, the person a member record adds, and a replace record's new card. */
+export function cardsIn(p: Parsed): Card[] {
+  const raw = p.fields.kind === KIND.genesis ? [p.payload.get(2)] : p.fields.kind === KIND.member ? [p.payload.get(2)]
+    : p.fields.kind === KIND.replace ? [p.payload.get(3)] : [];
+  const out: Card[] = [];
+  for (const v of raw) { if (!isMap(v)) continue; try { out.push(verifyCard(v)); } catch { /* a card that section 1.2 refuses names no one */ } }
+  return out;
+}
+
+/** Section 9, step 2, the signatures (draft 6): both must verify, against the keys of the card that hashes to the author's pid.
+ *  A record whose author has no card yet throws `no_card` with disposition `wait`, and takes part in no chain. */
+export function verifyRecord(p: Parsed, cards: CardBook): Rec {
+  const { fields: f, body: m, gid, epoch, key, sealed } = p;
+  // a wrong salt can never become right, so it is discarded before the record waits for a card
+  if (p.saltBad && rules.saltBeforeSignature) throw new FormatError('bad_salt', 'discard');
+  const card = cards.get(f.author);
+  if (!card) throw new FormatError('no_card', 'wait', 'author');
   const without9 = new Map(m);
   without9.delete(9);
-  // 9 step 2 (draft 4): tag, padding, body, payload shape, then the recomputed salt, then author and signature, in that order.
-  const saltBad = rules.checkSalt && !eq(deriveSalt(key, without9 as CMap), salt);
-  if (saltBad && rules.saltBeforeSignature) throw new FormatError('bad_salt', 'discard');
-  const problem = ed25519Check(f.author, signedBytes(hdr, without9), m.get(9) as Uint8Array);
-  if (saltBad && !problem) throw new FormatError('bad_salt', 'discard');
+  const [sigEd, sigPq] = m.get(9) as [Uint8Array, Uint8Array];
+  const problem = ed25519Check(card.edPk, signedBytes('ed25519', gid, epoch, without9 as CMap), sigEd)
+    ?? mldsa65Check(card.pqPk, signedBytes('mldsa65', gid, epoch, without9 as CMap), sigPq);
+  // 9 step 2 (draft 4): tag, padding, body, payload shape, then the recomputed salt, then the signatures, in that order.
+  if (p.saltBad && !problem) throw new FormatError('bad_salt', 'discard');
   if (problem === 'bad_public_key' || problem === 'small_order_public_key') throw new FormatError('bad_author', 'discard', problem);
   if (problem) throw new FormatError('bad_signature', 'discard', problem);
   return {
     sealed, id: recordId(sealed), gid, epoch, key, author: f.author, device: f.device, seq: f.seq, prev: f.prev,
-    wall: f.clock[0], counter: f.clock[1], kind: f.kind, mhead: f.mhead ?? null, payload, body: m,
+    wall: f.clock[0], counter: f.clock[1], kind: f.kind, mhead: f.mhead ?? null, payload: p.payload, body: m,
     key5: [f.clock[0], f.clock[1], f.author, f.device, f.seq],
   };
+}
+
+/** Steps 1 and 2 of section 9 in one call. The cards the record itself carries are added to `cards` first, so a genesis record verifies on its own;
+ *  every other record needs its author's card from an earlier one (or from the caller). */
+export function openRecord(sealed: Uint8Array, ring: KeyRing, cards: CardBook): Rec {
+  const p = parseRecord(sealed, ring);
+  for (const c of cardsIn(p)) cards.add(c);
+  return verifyRecord(p, cards);
+}
+
+/** Opens a set of records the way a reader does (9, draft 6): every record is opened and well formed first, the cards they carry are collected,
+ *  and only then are the signatures checked, so the order the records come in does not matter. A record whose author has no card waits. */
+export function openMany(sealed: Uint8Array[], ring: KeyRing, cards: CardBook = new CardBook()):
+    { recs: Rec[]; failed: { index: number; error: FormatError }[] } {
+  const parsed: (Parsed | null)[] = [];
+  const failed: { index: number; error: FormatError }[] = [];
+  sealed.forEach((s, index) => {
+    try { const p = parseRecord(s, ring); for (const c of cardsIn(p)) cards.add(c); parsed.push(p); }
+    catch (e) { if (!(e instanceof FormatError)) throw e; parsed.push(null); failed.push({ index, error: e }); }
+  });
+  const recs: Rec[] = [];
+  parsed.forEach((p, index) => {
+    if (!p) return;
+    try { recs.push(verifyRecord(p, cards)); }
+    catch (e) { if (!(e instanceof FormatError)) throw e; failed.push({ index, error: e }); }
+  });
+  failed.sort((a, b) => a.index - b.index);
+  return { recs, failed };
 }
 
 /** Body shape (4.3). */
@@ -187,7 +250,8 @@ function bodyFields(body: CborValue): BodyFields {
   if (seq === 1 ? prev !== null : !isBytes(prev, 32)) bad('prev');
   if (!Array.isArray(clock) || clock.length !== 2 || !isUint(clock[0]) || !isUint(clock[1])) bad('clock');
   if (!isMap(body.get(8))) bad('payload');
-  if (!isBytes(body.get(9), 64)) bad('sig');
+  const sig = body.get(9);
+  if (!Array.isArray(sig) || sig.length !== 2 || !isBytes(sig[0], 64) || !isBytes(sig[1], MLDSA65_SIG_LEN)) bad('sig');
   if (body.has(10) && !isBytes(body.get(10), 32)) bad('mhead');
   return { author: author as Uint8Array, device: device as Uint8Array, seq: seq as number, prev: prev as Uint8Array | null,
            clock: [(clock as number[])[0]!, (clock as number[])[1]!], kind: k, payload: body.get(8) as CMap,
