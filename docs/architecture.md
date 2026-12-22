@@ -23,7 +23,7 @@ Use [item templates](items.md) in the app layer and preserve underlying KeePass 
 - Plan an external security audit before 1.0. Nothing in the vault, extension boundary or importers ships on a self-review alone.
 
 - Maintain one Swift and SwiftUI application codebase across Mac, iPhone and iPad. The scaffold currently packages that code with two app targets, each embedding its platform’s provider. Prefer one multiplatform app target if both destinations can embed and sign their provider using platform-specific settings. Confirm that during the signed feasibility spike. Use WebExtension resources as required by browsers.
-- Standard cryptographic primitives only, and no new primitive. The vault protocol is our own (decided 2026-11-23, reversing “no custom crypto protocol”): the [record log](format.md) composes HPKE, Argon2id, HKDF, one AEAD and Ed25519, is published with test vectors, and gets an independent review before real logins depend on it. KeePass documents stay interoperable through import and export.
+- Standard cryptographic primitives only, and no new primitive. The vault protocol is our own (decided 2026-11-23, reversing “no custom crypto protocol”): the [record log](format.md) composes HPKE, Argon2id, HKDF, one AEAD and Ed25519 with ML-DSA-65, is published with test vectors, and gets an independent review before real logins depend on it. KeePass documents stay interoperable through import and export.
 - Begin with local vaults and an AutoFill spike. Verify the trust boundary before expanding browser access.
 
 ## Dependencies and licenses (2026-11-22)

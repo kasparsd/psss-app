@@ -62,7 +62,7 @@ Tampered vectors (bit flips and so on) are asserted at generation time to differ
 | `bad_salt` | discard | 4.1, 9: the salt in the header is not `HKDF(K_epoch, SHA-256(body including both signatures), "psss/v1/salt")`. |
 | `bad_signature` | discard | 4.4: the Ed25519 or the ML-DSA-65 signature does not verify (both are required), or the section 1.2 checks fail (S >= L, small-order key, non-canonical or off-curve points). |
 | `bad_public_key` | reject | 1.2: a public key that is not 32 bytes (or fails the section 1.2 checks). |
-| `bad_signature_encoding` | reject | 1.2: a signature that is not 64 bytes. |
+| `bad_signature_encoding` | reject | 1.2: an Ed25519 signature that is not 64 bytes, or an ML-DSA-65 signature that is not 3,309 bytes. |
 | `bad_card_key` | reject | 3.2: a card whose Ed25519 key is off the curve or of small order (1.2). |
 | `no_card` | wait | 9: no card is held yet for the author's pid, so the signatures cannot be checked; the record takes part in no chain until one arrives. |
 | `bad_card` | - | 3.2: a card with wrong shape (CBOR level). |

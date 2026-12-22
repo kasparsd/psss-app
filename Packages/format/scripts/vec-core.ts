@@ -5,7 +5,7 @@ import { concat, fromHex, utf8 } from '../src/bytes.ts';
 import { cmap, decode, encode, type CborValue } from '../src/cbor.ts';
 import { makeCard } from '../src/keys.ts';
 import { KIND, deriveSalt, header, parseRecord, padPlaintext, sealPlaintext, bodyMap, paddedLength, keyRing, verifyRecord } from '../src/record.ts';
-import { mldsa65PublicFromSeed, mldsa65Sign, pqHooks } from '../src/prims.ts';
+import { ed25519Sign, mldsa65PublicFromSeed, mldsa65Sign, pqHooks } from '../src/prims.ts';
 import { cmp } from '../src/bytes.ts';
 import { L } from '../src/edwards.ts';
 import * as xw from '../src/xwing.ts';
@@ -181,6 +181,27 @@ export function personVectors(s: Scenario, minted: Minted): J {
   MV('bit-flipped-start', 'First byte of the signature (the commitment hash) flipped.', mpk, mmsg, differs(msig, flipBit(msig, 0), 'mldsa sig'), 'bad_signature');
   MV('bit-flipped-middle', 'A byte in the response vectors flipped.', mpk, mmsg, differs(msig, flipBit(msig, 1500), 'mldsa sig'), 'bad_signature');
   MV('hint-bit-flipped', 'The last byte (the hint encoding) flipped: FIPS 204 refuses a malformed hint, so a signature cannot be re-encoded into another one.', mpk, mmsg, differs(msig, flipBit(msig, msig.length - 1), 'mldsa sig'), 'bad_signature');
+  // Strict decoding (FIPS 204 Algorithm 21 and 27). A decoder that is lenient accepts a second encoding of a signature that is valid, which gives a second record_id for one record and so a fork (4.4, draft 6). Layout: c-tilde 48, z 5 x 640, hint 55 + 6.
+  const HINT = 3248, OMEGA = 55;
+  const hintOf = (g: Uint8Array) => ({ counts: [...g.slice(HINT + OMEGA)], total: g[HINT + OMEGA + 5]! });
+  let rich: { sig: Uint8Array; msg: Uint8Array; poly: number; at: number } | null = null;
+  for (let i = 0; i < 400 && !rich; i++) {
+    const m = utf8(`psss mldsa strict ${i}`), g = mldsa65Sign(mseed, m), { counts, total } = hintOf(g);
+    for (let j = 0; j < 6; j++) { const lo = j ? counts[j - 1]! : 0; if (counts[j]! - lo >= 2 && total < OMEGA) { rich = { sig: g, msg: m, poly: j, at: lo }; break; } }
+  }
+  assert(rich, 'a signature with two hints in one polynomial and spare room was found');
+  const rs = rich!;
+  MV('strict-valid-with-hints', 'A valid signature whose hint has two or more entries in one polynomial and unused room: the base of the next three.', mpk, rs.msg, rs.sig, 'ok');
+  const swapped = rs.sig.slice(); [swapped[HINT + rs.at], swapped[HINT + rs.at + 1]] = [swapped[HINT + rs.at + 1]!, swapped[HINT + rs.at]!];
+  MV('hint-indices-unsorted', 'Two hint indices of one polynomial swapped: the same set of hints in a different order. Hint indices must be strictly increasing, so a lenient decoder accepts a second encoding of the same signature and a strict one refuses.', mpk, rs.msg, swapped, 'bad_signature');
+  const padded = rs.sig.slice(); padded[HINT + hintOf(rs.sig).total] = 1;
+  MV('hint-padding-nonzero', 'An unused hint slot (after the last hint) set to 1: unused slots must be zero.', mpk, rs.msg, padded, 'bad_signature');
+  const over = rs.sig.slice(); over[HINT + OMEGA + 5] = OMEGA + 1;
+  MV('hint-count-over-limit', 'The last cumulative hint count set to 56, more than the limit of 55.', mpk, rs.msg, over, 'bad_signature');
+  const backwards = rs.sig.slice(); backwards[HINT + OMEGA] = 255;
+  MV('hint-counts-decreasing', 'The first cumulative hint count set above the next: counts must not decrease.', mpk, rs.msg, backwards, 'bad_signature');
+  const zmax = msig.slice(); zmax.fill(255, 48, 48 + 5); // the first z coefficients at the largest 20-bit value, far outside the allowed range
+  MV('z-out-of-range', 'The first response coefficients set to the largest 20-bit value: a norm above gamma1 minus beta must be refused.', mpk, mmsg, zmax, 'bad_signature');
   MV('truncated', 'A signature of 3,308 bytes.', mpk, mmsg, msig.slice(0, msig.length - 1), 'bad_signature_encoding');
   MV('extended', 'A signature of 3,310 bytes: trailing bytes are not ignored.', mpk, mmsg, concat(msig, new Uint8Array(1)), 'bad_signature_encoding');
   MV('zero-signature', 'Three thousand three hundred and nine zero bytes.', mpk, mmsg, new Uint8Array(3309), 'bad_signature');
@@ -344,6 +365,15 @@ export function recordVectors(s: Scenario): J {
   open('bad-signature-mldsa-bit-flipped', 'A valid Ed25519 signature and an ML-DSA signature with one bit changed.', flippedPq.sealed, keys, E('bad_signature', 'discard'));
   const bothZero = compute('record.seal', { ...base, sig_ed: H(new Uint8Array(64)), sig_pq: H(new Uint8Array(3309)) });
   open('bad-signature-both-zero', 'Two all-zero signatures.', bothZero.sealed, keys, E('bad_signature', 'discard'));
+  const msgEd = fromHex(sealed.expected.signed_message_ed25519), msgPq = fromHex(sealed.expected.signed_message_mldsa65);
+  const flipEd = validEd.slice(); flipEd[40] ^= 1; // a bit in S: still a well-formed signature, so the verification equation is what fails
+  open('bad-signature-ed25519-bit-flipped', 'A valid ML-DSA signature and an Ed25519 signature with one bit of S changed: well formed, so only the verification equation can refuse it.', compute('record.seal', { ...base, sig_ed: H(flipEd), sig_pq: H(validPq) }).sealed, keys, E('bad_signature', 'discard'));
+  const pqOther = mldsa65Sign(s.person('alice').pqSeed, bytesOf('some other message'));
+  open('bad-signature-mldsa-valid-over-another-message', 'A valid Ed25519 signature and a genuine ML-DSA signature by alice over a different message: well formed, so only the check against this record refuses it.', compute('record.seal', { ...base, sig_ed: H(validEd), sig_pq: H(pqOther) }).sealed, keys, E('bad_signature', 'discard'));
+  const edOverPq = ed25519Sign(s.person('alice').signSeed, msgPq), pqOverEd = mldsa65Sign(s.person('alice').pqSeed, msgEd);
+  open('bad-signature-labels-crossed', 'Each signature made over the other algorithm\'s signed bytes (Ed25519 over the ML-DSA label and the reverse): the labels keep a signature of one kind from standing for the other.', compute('record.seal', { ...base, sig_ed: H(edOverPq), sig_pq: H(pqOverEd) }).sealed, keys, E('bad_signature', 'discard'));
+  const other = compute('record.seal', { ...base, seq: 2, prev: H(bytesOf('a previous record id')), clock: [BASE_MS + 1, 0] });
+  open('bad-signature-grafted-from-another-record', 'Both genuine signatures of alice, taken from another of her records (seq 2) and put on this body: each is valid for its own record and no other.', compute('record.seal', { ...base, sig_ed: other.sig_ed, sig_pq: other.sig_pq }).sealed, keys, E('bad_signature', 'discard'));
   const bigS = compute('record.seal', { ...base, sig_ed: H(concat(validEd.slice(0, 32), LE(fromLE(validEd.slice(32)) + L))), sig_pq: H(validPq) });
   open('bad-signature-s-not-reduced', 'The valid Ed25519 signature with S replaced by S + L and a valid ML-DSA signature: section 1.2 rejects it although the equation holds.', bigS.sealed, keys, E('bad_signature', 'discard'));
   open('author-has-no-card', 'A valid record of alice, read by a reader that holds no card for her: nothing can be checked, so it waits and takes part in no chain. A card arriving later lets it through.', sealed.expected.sealed, keys, E('no_card', 'wait'), []);

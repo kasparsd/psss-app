@@ -116,7 +116,7 @@ Three packages, each with a README, `docs/` and a changelog, in the shape of `wp
 
 | Package | Holds | State |
 | --- | --- | --- |
-| `@psss/format` | Records, keys, folding, folder layout, vectors. Node 24, `node:crypto` only | Exists, against spec draft 5 |
+| `@psss/format` | Records, keys, folding, folder layout, vectors. Node 24, `node:crypto` only | Exists, against spec draft 6 |
 | `@psss/vault` | Opening a vault, unlocking, device state, the read model and references, writes, import and export, backup. No prompts, no output | New, phase 1 |
 | `@psss/cli` | The commands over `@psss/vault`; exports `run(argv, io)`; bin `psss` | New, phase 1 |
 

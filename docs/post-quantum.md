@@ -2,7 +2,7 @@
 
 The one place for why the Psss format signs every record twice, what was decided, what is done and what is left. The bytes are in [format-spec](format-spec.md) (draft 6); the design story and the exposure table are in [vault format](format.md#post-quantum-signatures-draft-6-2026-12-21). Update this file in place as the work moves.
 
-**Status, 2026-12-22.** Node reference implementation, vectors and spec are done (PR #1, draft). Gate B2 (CryptoKit) and the Swift port are not done and need a Mac. A first-principles review of the PR (2026-12-22) left a list of fixes, below.
+**Status, 2026-12-22.** Node reference implementation, vectors, spec and the review fixes are done (PR #1, draft). Gate B2 (CryptoKit) and the Swift port are not done and need a Mac. One owner decision is open (F6).
 
 Greenfield: the format is unreleased and not in the app, so nothing here accounts for migration or compatibility. There is no algorithm negotiation and no in-place switch: a later algorithm change is a new format version and a new vault, which is why the choice is made now.
 
@@ -65,7 +65,7 @@ Every device derives its keys from the 32-byte person secret, so CryptoKit on iO
    - [x] Vectors: each signature wrong in turn, both zero, moved header, salt order, `no_card`, second signature gives a new salt, card with a bad key.
    - [x] Measured (above).
    - [ ] Capability probe and a plain error where ML-DSA is missing (Node before 24.19).
-   - [ ] Review fixes F1 to F5, F9.
+   - [x] Review fixes F1 to F9 (2026-12-22).
 4. **Swift core (`App/Core/Format`) and tools** (needs a Mac, blocked by the gate)
    - [ ] Same changes; every vector both ways; each side signs for the other.
    - [ ] Measure AutoFill extension signing on the oldest supported phone (iPhone 11, iOS 26).
@@ -78,15 +78,15 @@ Every device derives its keys from the 32-byte person secret, so CryptoKit on iO
 
 | # | Severity | Finding | State |
 | --- | --- | --- | --- |
-| F1 | should-fix | `parseCache` in `vault.ts` is never evicted: a waiting record keeps its decrypted body (up to 1 MiB) | Open |
-| F2 | should-fix | The vault's re-pass loop re-walks every file up to 16 times, and a card chain more than 15 deep in reverse order leaves records falsely waiting. Parse once, harvest cards, then verify, as `openMany` does | Open |
-| F3 | should-fix | ML-DSA strictness vectors: unsorted hint indices, nonzero padding, out-of-range z. Needed before the port, since CryptoKit's strictness is untested. The Ed25519 cofactor question (spec 11) matters more for the same reason | Open |
-| F4 | should-fix | Vectors: a well-formed Ed25519 signature with a flipped bit; a valid ML-DSA signature over the wrong message; a signature under the other algorithm's label; a signature grafted from another record of the same author | Open |
-| F5 | should-fix | `no_card` shares `waiting_for_membership` with "mhead not seen", and the vault and CLI copy disagree (`vault.ts` and `cli/src/vault-service.ts`). A stranger who plants their own card in a self-signed member record is reported `unauthorized_author`, one who does not waits forever. Give `no_card` its own code and plain copy and let `verify` show it apart from ordinary lag | Open |
-| F6 | should-fix | Threat-model wording: `format.md` says a post-quantum break lets someone "who can write to storage" forge. Records are sealed under the group key, so only a holder of that key can. State that, and write down why per-record dual signing beats ML-DSA on authority records only, or one signature per checkpoint. A 1,000-item KeePass import is about 4 MB as 1,000 records; consider checkpoints for imports | Open (a decision for the owner) |
-| F7 | should-fix | Fallback wording: spec 11 and `format.md` said "Ed25519 only plus an epoch-clock rule", which is a different format. Now stated as Fallback A and B above | Done here; align spec 11 and `format.md` |
-| F8 | should-fix | Stale draft 5 text: `docs/cli.md` ("against spec draft 5"), `format.md` (the status and test counts, the same-body vector note, the long table row on sealing twice), `docs/architecture.md` (Ed25519 only), `format-spec.md` 4.4 ("never seals a body twice") and the 2026-11-23 change bullet, the README row for `bad_signature_encoding` | Open |
-| F9 | nit | `gatherSegments` and `readGroupLog` take `seq` from unverified parses (tests only today); `targetPid` rehashes a card on every call | Open |
+| F1 | should-fix | `parseCache` in `vault.ts` is never evicted: a waiting record keeps its decrypted body (up to 1 MiB) | Done: ids not touched by a load are dropped |
+| F2 | should-fix | The vault's re-pass loop re-walks every file up to 16 times, and a card chain more than 15 deep in reverse order leaves records falsely waiting. Parse once, harvest cards, then verify, as `openMany` does | Done: cards are harvested from every record before verification; the 16-pass loop remains only for keys |
+| F3 | should-fix | ML-DSA strictness vectors: unsorted hint indices, nonzero padding, out-of-range z. Needed before the port, since CryptoKit's strictness is untested. The Ed25519 cofactor question (spec 11) matters more for the same reason | Done: strict-hint and z-range vectors added; the Ed25519 cofactor question stays open (spec 11) |
+| F4 | should-fix | Vectors: a well-formed Ed25519 signature with a flipped bit; a valid ML-DSA signature over the wrong message; a signature under the other algorithm's label; a signature grafted from another record of the same author | Done |
+| F5 | should-fix | `no_card` shares `waiting_for_membership` with "mhead not seen", and the vault and CLI copy disagree (`vault.ts` and `cli/src/vault-service.ts`). A stranger who plants their own card in a self-signed member record is reported `unauthorized_author`, one who does not waits forever. Give `no_card` its own code and plain copy and let `verify` show it apart from ordinary lag | Done: `unknown_author` has its own code and copy; a stranger who plants a card is still `unauthorized_author` (a known author who may not write), one with no card waits and is shown as unknown |
+| F6 | should-fix | Threat-model wording: `format.md` says a post-quantum break lets someone "who can write to storage" forge. Records are sealed under the group key, so only a holder of that key can. State that, and write down why per-record dual signing beats ML-DSA on authority records only, or one signature per checkpoint. A 1,000-item KeePass import is about 4 MB as 1,000 records; consider checkpoints for imports | Wording fixed in `format.md`; the rationale is written down; the owner's decision to keep both signatures on every record is still open |
+| F7 | should-fix | Fallback wording: spec 11 and `format.md` said "Ed25519 only plus an epoch-clock rule", which is a different format. Now stated as Fallback A and B above | Done |
+| F8 | should-fix | Stale draft 5 text: `docs/cli.md` ("against spec draft 5"), `format.md` (the status and test counts, the same-body vector note, the long table row on sealing twice), `docs/architecture.md` (Ed25519 only), `format-spec.md` 4.4 ("never seals a body twice") and the 2026-11-23 change bullet, the README row for `bad_signature_encoding` | Done |
+| F9 | nit | `gatherSegments` and `readGroupLog` take `seq` from unverified parses (tests only today); `targetPid` rehashes a card on every call | Done (`targetPid` memoised; the folder `seq` comes from an unverified parse and is only an ordering hint, the record is still verified) |
 
 Findings from the first review (Opus, 2026-12-21) were resolved in the draft: the reader order (B1), the gate (B2), D2, D4, D6 and D7 dropped or moved, the salt redesign, the strictness item, and the size correction.
 

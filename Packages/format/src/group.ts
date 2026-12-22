@@ -111,11 +111,13 @@ export interface Membership {
 }
 
 const roleOf = (roles: Map<string, number>, pid: Uint8Array) => roles.get(hex(pid)) ?? 0;
+const cardPids = new WeakMap<object, Uint8Array>(); // hashing a card is about 3 KB of SHA-256, so once per card
 const targetPid = (r: Rec): Uint8Array => {
   const t = r.payload.get(2) as Uint8Array | CMap;
+  if (!(t instanceof Uint8Array)) { const hit = cardPids.get(t); if (hit) return hit; }
   // draft 6: a card names no pid itself, the pid is the hash of its three keys
   if (t instanceof Uint8Array) return t;
-  try { return verifyCard(t).pid; } catch { return new Uint8Array(32); }
+  try { const pid = verifyCard(t).pid; cardPids.set(t, pid); return pid; } catch { return new Uint8Array(32); }
 };
 const asCard = (v: unknown): Card | string => {
   try { return verifyCard(v); } catch (e) { return e instanceof FormatError ? e.code : e instanceof CborError ? e.reason : 'bad_card'; }

@@ -459,6 +459,8 @@ export class Vault {
   private parseCache = new Map<string, Parsed>();
   private cards = new CardBook();
   private cardsAdded = false;
+  /** ids tried during the load in progress: what a load did not touch is dropped from `parseCache` when it ends */
+  private touched = new Set<string>();
   /** the records of an import in progress: sealed and stored in the outbox, not yet delivered (see `queueRecord`) */
   private batch: { clock: Clock | null; pending: { rec: Rec; sealed: Uint8Array }[] } | null = null;
   private beatAt = 0;
@@ -575,6 +577,7 @@ export class Vault {
 
   private tryOpen(sealed: Uint8Array, ring: KeyRing): { rec: Rec } | { err: FormatError } {
     const id = hex(recordId(sealed));
+    this.touched.add(id);
     const hit = this.recCache.get(id);
     if (hit) return { rec: hit };
     try {
@@ -633,9 +636,11 @@ export class Vault {
     const outboxIds = new Set<string>();
     const diags: Diag[] = [];
     for (let pass = 0; pass < 16; pass++) {
-      this.cardsAdded = false;
+      this.cardsAdded = false; this.touched.clear();
       const ring = keyRing([...keys].flatMap(([gid, byEpoch]) => [...byEpoch].flatMap(([epoch, list]) => list.map((k) => [fromHex(gid), epoch, k] as [Uint8Array, number, Uint8Array]))));
       union.clear(); outboxIds.clear(); diags.length = 0;
+      // every card in every record that opens is taken before anything is verified (9, draft 6), so a record never waits for a card that is already on disk, however the files are ordered
+      for (const l of readable) for (const gid of listGroupIds(l.path)) if (keys.has(gid)) this.harvest(l, gid, ring);
       for (const l of readable) {
         l.frames = []; l.diags = []; l.ids = new Set();
         for (const gid of listGroupIds(l.path)) if (keys.has(gid)) this.walk(l, gid, ring);
@@ -655,6 +660,7 @@ export class Vault {
       if (!added && !this.cardsAdded) break; // a new key, or a card that lets a waiting record be verified
     }
 
+    for (const id of [...this.parseCache.keys()]) if (!this.touched.has(id)) this.parseCache.delete(id); // a waiting record that is gone is not kept
     // this device's own chain against its state (3.2)
     const devHex = hex(this.state.deviceId);
     const behind = new Set<string>();
@@ -687,9 +693,24 @@ export class Vault {
   }
 
   /** Read one group's log in one location: frames, in file order, with what is wrong with the files themselves (spec 8.1). */
+  /** Open every record far enough to read its cards and keep the result, without checking any signature. */
+  private harvest(l: LocLoad, gid: string, ring: KeyRing): void {
+    for (const seg of readSegments(l.path, gid)) {
+      for (const f of readFrames(seg.data).frames) {
+        const id = hex(recordId(f));
+        if (this.recCache.has(id) || this.parseCache.has(id)) { this.touched.add(id); continue; }
+        try {
+          const p = parseRecord(f, ring);
+          for (const c of cardsIn(p)) this.cards.add(c);
+          this.parseCache.set(id, p); this.touched.add(id);
+        } catch { /* walk reports it */ }
+      }
+    }
+  }
+
   private walk(l: LocLoad, gid: string, ring: KeyRing): void {
     for (const seg of readSegments(l.path, gid)) {
-      const { frames, stopped } = readFrames(seg.data, (s) => { const o = this.tryOpen(s, ring); return 'rec' in o ? o.rec.seq : null; });
+      const { frames, stopped } = readFrames(seg.data, (s) => { const o = this.tryOpen(s, ring); return 'rec' in o ? o.rec.seq : (this.parseCache.get(hex(recordId(s)))?.fields.seq ?? null); });
       if (stopped === 'oversized') l.diags.push({ code: 'bad_frame', location: l.path, detail: `${seg.rel}: a frame is longer than the largest sealed record; the rest of the file is not read` });
       if (stopped === 'out_of_sequence') l.diags.push({ code: 'swapped_record', location: l.path, detail: `${seg.rel}: records are out of sequence; the file is read up to the first one out of place` });
       const opened: Rec[] = [];
@@ -1627,7 +1648,7 @@ export class Vault {
     const addAt = (id: string, code: string, detail: string) => { const w = where(id); if (w.length === 0) add(code, null, detail); else for (const l of w) add(code, l, detail); };
     for (const l of L.locs) {
       if (l.probe.state === 'unreadable') add('unreadable_location', l.path, l.probe.reason);
-      for (const f of l.frames) if (f.err) add(f.err.disposition === 'wait' ? (f.err.code === 'no_card' ? 'waiting_for_membership' : 'no_key') : f.err.code, l.path, `${f.rel}: ${f.err.message}${f.err.disposition === 'wait' ? (f.err.code === 'no_card' ? ' (an author whose keys this device has not seen)' : ' (a key this device does not hold)') : ''}`);
+      for (const f of l.frames) if (f.err) add(f.err.disposition === 'wait' ? (f.err.code === 'no_card' ? 'unknown_author' : 'no_key') : f.err.code, l.path, `${f.rel}: ${f.err.message}${f.err.disposition === 'wait' ? (f.err.code === 'no_card' ? ' (an author whose keys this device has not seen)' : ' (a key this device does not hold)') : ''}`);
       for (const d of l.diags) add(d.code, d.location, d.detail);
     }
     for (const d of L.diags) add(d.code, d.location, d.detail);
@@ -1700,6 +1721,7 @@ function plainOf(code: string, location: string | null): string {
     case 'no_key': return `A record in ${at} needs a key this computer does not have.`;
     case 'held_back': return `A record in ${at} is dated too far in the future and is held back.`;
     case 'bad_frame': return `A file in ${at} is damaged, and the records after the damage are not read.`;
+    case 'unknown_author': return `A record in ${at} was written by someone this computer has not been introduced to yet (their keys arrive with the change of members that adds them), so it waits.`;
     case 'waiting_for_membership': return `A record in ${at} depends on a change of members this computer has not seen, so it waits.`;
     default: return `Something in ${at} does not check out and is ignored.`;
   }
